@@ -161,21 +161,42 @@ behind after a teardown.
 3. Click **Next**. Don't attach any policies yet. Click **Next**.
 4. **Role name:** `shared-notes-github-deploy` → **Create role**.
 5. **Only the production deploy job may use this role.** Open the role →
-   **Trust relationships** → **Edit trust policy**, and replace the
-   `token.actions.githubusercontent.com:sub` condition so the whole
-   `Condition` block reads:
+   **Trust relationships** → **Edit trust policy**, replace **everything**
+   with this, and click **Update policy**. Replace `<ACCOUNT_ID>` (1 place)
+   with your account ID:
 
    ```json
-   "Condition": {
-     "StringEquals": {
-       "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
-       "token.actions.githubusercontent.com:sub": "repo:atulcodes/Shared_Notes_App:environment:production"
-     }
+   {
+     "Version": "2012-10-17",
+     "Statement": [
+       {
+         "Effect": "Allow",
+         "Principal": {
+           "Federated": "arn:aws:iam::<ACCOUNT_ID>:oidc-provider/token.actions.githubusercontent.com"
+         },
+         "Action": "sts:AssumeRoleWithWebIdentity",
+         "Condition": {
+           "StringEquals": {
+             "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
+             "token.actions.githubusercontent.com:sub": "repo:atulcodes@50452400/Shared_Notes_App@1490370341:environment:production"
+           }
+         }
+       }
+     ]
    }
    ```
 
-   → **Update policy**. (A job that runs in a GitHub *environment* presents
-   that environment, not the branch, to AWS.)
+   The `sub` value is the job's identity, and AWS compares it exactly
+   (case included). A job that runs in a GitHub *environment* presents
+   that environment, not the branch. This repository's identity includes
+   the GitHub account's and repository's numeric IDs (`@50452400`,
+   `@1490370341`); they never change, so renaming the repo or account
+   can't let someone else take over the role. Repositories without IDs
+   present `repo:OWNER/REPO:environment:production`.
+
+   **Not sure which form yours uses?** Every deploy run shows an **OIDC
+   identity** notice on its run page, with the exact `sub` it presented.
+   Copy that value into the policy.
 6. Open the role → **Permissions** → **Add permissions → Create inline
    policy** → **JSON**, and paste this. Replace **`<ACCOUNT_ID>`** with
    your 12-digit account ID, without dashes. It appears **3 times**: in
@@ -776,7 +797,7 @@ them: an RDS snapshot (about $2/month for 20 GB) and the hosted zone
 | No reset, activation or email-change email arrives | Reset emails go only to an activated account's email. Search the logs for `level = "ERROR"` around that time (`activation email failed`, `password reset request failed`). Common causes: SES is still in the **sandbox** (the recipient isn't verified), `MAIL_FROM` isn't a verified identity, wrong SMTP credentials (these are SES SMTP credentials, not IAM access keys), or `SMTP_HOST` is in a different region from the identity. The log line `SMTP_HOST not set` means emails aren't sent at all |
 | A user reports an error | Ask for the `X-Request-Id` of the failing request (browser devtools → Network → the request → Response headers), then run the "Everything that happened in one request" query from Part 6 |
 | Reset link points to `localhost` | Set `APP_BASE_URL` in the task definition and redeploy |
-| GitHub deploy fails with `Not authorized to perform sts:AssumeRoleWithWebIdentity` | The role's trust policy `sub` must be `repo:atulcodes/Shared_Notes_App:environment:production` (Part 2b step 5), and the job must run in the `production` environment |
+| GitHub deploy fails with `Not authorized to perform sts:AssumeRoleWithWebIdentity` | The role's trust policy `sub` doesn't match the job's identity. Open the failed run's page: its **OIDC identity** notice shows the exact `sub` (and the role ARN) the job presented. Paste that `sub` into the trust policy (Part 2b step 5). Also check that the identity provider's audience is `sts.amazonaws.com` |
 | Deploy fails at "Check out" with "isn't in the history of" | The rollback commit isn't on the branch or tag picked under **Use workflow from**. Pick the one that contains it |
 | Deploy stops at "CI has not passed" | The commit hasn't got a green **ci** run. Push it to `main` (or open a PR), wait for CI, then run the deploy again |
 | Deploy can't be started from a branch | The `production` environment only allows `main` and `v*` tags (Part 2c). Merge to `main` first |

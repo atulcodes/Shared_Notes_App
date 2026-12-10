@@ -7,7 +7,7 @@
 | | |
 |---|---|
 | Status | v1 implemented |
-| Last updated | 2026-12-10 (CI and deploy check out SHA-256 with plain git) |
+| Last updated | 2026-12-10 (deploy role trusts the repo's ID-based OIDC identity) |
 | Repo | https://github.com/atulcodes/Shared_Notes_App |
 
 ---
@@ -871,8 +871,17 @@ production they are JSON lines on stdout, collected by CloudWatch Logs.
 | 2026-12-10 | Region `ap-south-1` (Mumbai) and a Route 53 domain | Lowest latency for users across India; Route 53 Alias records and ACM DNS validation work without extra steps |
 | 2026-12-10 | Landing on `#/` opens the latest note, or creates one empty note when there are none | An empty screen asked the user to pick or create before doing anything. Creating at most one note keeps it cheap: the new note is then the latest, so later landings reuse it instead of piling up empty notes |
 | 2026-12-10 | Check out with plain `git` in the workflows, not `actions/checkout` | `actions/checkout` always creates a SHA-1 repository and can't fetch from a SHA-256 one. A few `git` commands do it, with the job token passed as a one-off header so it isn't stored in `.git/config` |
+| 2026-12-10 | The deploy role trusts the ID-based OIDC `sub` (`repo:owner@ID/repo@ID:environment:production`) | It's what this repository presents. The numeric IDs never change, so renaming the repo or account can't hand the role to a new repo with the old name |
 
 ## 13. Changelog
+
+* **2026-12-10.** Deploy: the workflow prints the OIDC identity it
+  presents (the token's `sub`, `aud` and `iss` claims and the role ARN,
+  never the token) as a notice. That showed this repository's `sub`
+  includes the owner's and repository's numeric IDs
+  (`repo:atulcodes@50452400/Shared_Notes_App@1490370341:environment:production`),
+  so the trust policy in DEPLOY_AWS.md Part 2b now uses it, shown as a
+  whole policy. AWS refused the deploy role until then.
 
 * **2026-12-10.** Fix: CI and the deploy workflow failed at checkout on
   every run ("mismatched algorithms: client sha1; server sha256"), because
