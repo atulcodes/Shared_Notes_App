@@ -7,12 +7,14 @@ import (
 	"net/url"
 	"time"
 
+	"github.com/atulcodes/Shared_Notes_App/internal/apperr"
+
 	"github.com/atulcodes/Shared_Notes_App/internal/mail"
 	"github.com/atulcodes/Shared_Notes_App/internal/store"
 )
 
 // ErrInvalidResetToken: the token is unknown, already used or expired.
-var ErrInvalidResetToken = errors.New("this reset link is invalid or has expired")
+var ErrInvalidResetToken = apperr.New(apperr.Invalid, "this reset link is invalid or has expired")
 
 // ResetStore is the persistence PasswordResetter needs.
 type ResetStore interface {
@@ -21,11 +23,23 @@ type ResetStore interface {
 	ConsumePasswordReset(ctx context.Context, tokenHash []byte, newPasswordHash string) (store.User, error)
 }
 
+// Disconnector closes a user's live editing connections.
+type Disconnector interface {
+	DisconnectUser(userID int64, reason string)
+}
+
+// Auditor records security-relevant actions.
+type Auditor interface {
+	Record(actor store.User, action string, kv ...any)
+}
+
 // PasswordResetter implements "forgot password": emailing a single-use,
 // short-lived link, and setting a new password from it.
 type PasswordResetter struct {
 	Store   ResetStore
 	Mail    mail.Sender
+	Live    Disconnector
+	Audit   Auditor
 	BaseURL string        // public URL of the app, e.g. https://notes.example.com
 	TTL     time.Duration // link lifetime
 	Now     func() time.Time
@@ -80,7 +94,7 @@ If you didn't ask for this, you can ignore this email; your password won't chang
 }
 
 // Reset sets a new password using a token from RequestReset. On success the
-// user's existing sessions have been revoked.
+// user's existing sessions are revoked and their live connections closed.
 func (p *PasswordResetter) Reset(ctx context.Context, token, newPassword string) (store.User, error) {
 	if err := ValidatePassword(newPassword); err != nil {
 		return store.User{}, err
@@ -96,5 +110,10 @@ func (p *PasswordResetter) Reset(ctx context.Context, token, newPassword string)
 	if errors.Is(err, store.ErrNotFound) {
 		return store.User{}, ErrInvalidResetToken
 	}
-	return u, err
+	if err != nil {
+		return u, err
+	}
+	p.Audit.Record(u, "reset_password")
+	p.Live.DisconnectUser(u.ID, "your password was changed; please sign in again")
+	return u, nil
 }

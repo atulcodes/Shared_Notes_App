@@ -36,7 +36,7 @@ email verification and password reset, note history UI, multi-region.
 ```mermaid
 flowchart LR
   subgraph Browser
-    UI[app.js<br/>list, auth, share UI]
+    UI[app.js + views/<br/>list, auth, share, admin UI]
     CS[collab.js<br/>Yjs doc + sync]
   end
   subgraph Monolith["Go monolith (one container)"]
@@ -54,15 +54,52 @@ flowchart LR
   STATIC -. served to .-> Browser
 ```
 
-* **Monolith.** `cmd/server` is the only deployable. Packages:
-  * `internal/api`: routes, middleware, auth handlers, the WebSocket handler
-  * `internal/collab`: hubs
-  * `internal/store`: Postgres
-  * `internal/auth`: passwords, sessions, input validation, password reset
-  * `internal/rbac`: user types and permissions
-  * `internal/mail`: the `Sender` interface, with SMTP and log implementations
-  * `web`: the embedded UI
-  * `migrations`: the embedded SQL
+* **Monolith.** `cmd/server` is the only deployable. Its `main.go` is the
+  composition root: it builds every concrete dependency and injects it.
+  Packages, by layer:
+  * **HTTP** (`internal/api`): thin handlers that decode, validate shape,
+    call a service and write the response. `server.go` declares the small
+    interfaces each handler group consumes (`Accounts`, `Sessions`,
+    `PasswordResets`, `Notes`, `Admin`, `Live`) and the routes;
+    `middleware.go` holds security headers, CSRF, auth and rate limiting;
+    `respond.go` maps errors to status codes.
+  * **Services** (business rules, no SQL, no HTTP):
+    * `internal/auth`: `Accounts` (register, authenticate), `Sessions`,
+      `PasswordResetter`, validation, password hashing
+    * `internal/notes`: create, list, open, delete, share and unshare,
+      including who may manage a note and kicking revoked editors
+    * `internal/admin`: user and note administration, with the lockout
+      guards
+    * `internal/collab`: hubs (live editing)
+    * `internal/rbac`: user types and permissions
+  * **Infrastructure:**
+    * `internal/store`: Postgres, one file per area (`users.go`,
+      `sessions.go`, `notes.go`, `documents.go`, `admin.go`,
+      `password_reset.go`, `singleton.go`)
+    * `internal/mail`: the `Sender` interface, with SMTP and log
+      implementations
+    * `internal/audit`: the audit log (`audit.Logger.Record`)
+    * `internal/config`: environment parsing
+  * **Shared:** `internal/apperr`, typed errors (`Invalid`, `Unauthorized`,
+    `Forbidden`, `NotFound`, `Conflict`). Services return them and
+    `api/respond.go` turns the kind into an HTTP status, so services never
+    know about HTTP.
+  * `web`: the embedded UI; `migrations`: the embedded SQL.
+* **Each service declares the interfaces it needs** (for example
+  `notes.Store`, `admin.Live`, `auth.ResetStore`) with only the methods it
+  calls. `*store.Store` and `*collab.Manager` satisfy them implicitly, and
+  unit tests substitute fakes.
+* **Front end modules** (`web/static`):
+  * `app.js`: the entry point and router
+  * `api.js`: every endpoint call
+  * `dom.js`: rendering helpers
+  * `state.js`: client state and `can(...)`
+  * `router.js`: navigation
+  * `live.js`: owns the open note session
+  * `collab.js`: Yjs sync
+  * `views/`: one module per screen (`auth`, `shell`, `list`, `editor`,
+    `share`, `admin`, `session`). Auth screens and admin tabs are data
+    tables (`AUTH_MODES`, `TABS`), so new ones are added as entries.
 * **No build step for the front end.** It is vanilla ES modules. Yjs is
   vendored as a single ESM file (`web/static/vendor/yjs.mjs`), so there is no
   CDN dependency at runtime.
@@ -426,6 +463,8 @@ App → DB on 5432 only. RDS is not publicly accessible.
 |---|---|---|
 | Unit | Hub ordering, the 10-user cap, compaction rules, kick, failed-write handling, 10 goroutines × 50 concurrent updates in identical order; the RBAC grants table. Password reset with fake store and sender: link, expiry, hashed storage, unknown emails, cooldown, weak passwords. Validators. Email building (encoding, header injection). `SMTPSender` against an in-process SMTP server | `go test -race ./...` |
 | End-to-end | Runs the **real browser sync code** (`collab.js` + Yjs) in Node against the running stack. Covers register, login, sharing and authorization; 10 live editors with the 11th refused; 400 concurrent inserts with none lost; concurrent inserts and deletes converging; revoking a live editor; persistence and compaction; delete. RBAC: default `std` type, admin bootstrap, an admin opening, editing and sharing an unshared note, the admin APIs refused to std and premium users, immediate type changes, lockout guards, deleting a user along with their notes. Accounts: case-insensitive username login, email not accepted as a login, duplicate username vs email, username format, collaborators never seeing emails. Forgot/reset through **Mailpit**: identical responses for unknown emails, the username reminder, cooldown, bad, weak and reused tokens, old sessions revoked | `./test/e2e/run.sh`, with the server started with `ADMIN_EMAILS=admin-e2e@example.com` |
+| Unit (services) | `notes.Service` (manage rules, share normalisation, unshare kicks) and `admin.Service` (self-demotion and self-deletion guards, kicks on demotion and deletion) with fake stores; `auth.Accounts` registration and authentication; `apperr` kinds | `go test -race ./...` |
+| Browser | Real Chromium (Playwright) against the running stack. Covers registering through the form, creating a note with autosave, sharing by @username with emails hidden, live co-editing in two browsers with presence, forgot to reset to sign-in, no admin UI for std users, and the admin panel (emails visible to admins, notes search, opening any note). Fails on any console, page or CSP error | `./test/ui/run.sh` (runs in the Playwright Docker image) |
 | Load | §8.1 | `go run ./test/load` |
 | CI | Unit and e2e on every push and PR | `.github/workflows/ci.yml` |
 
@@ -462,10 +501,24 @@ App → DB on 5432 only. RDS is not publicly accessible.
 | 2026-12-10 | Reset tokens: hashed, single-use, 30 min, carried in the URL fragment, answered identically whether or not the account exists | Standard defences against token leaks, replay and account enumeration |
 | 2026-12-10 | SMTP via stdlib behind a `mail.Sender` interface; SES in production, Mailpit in development | Provider-neutral with no SDK; dependency inversion keeps reset logic testable with fakes |
 | 2026-12-10 | Code follows SOLID principles (rule in `CLAUDE.md`) | The user's request. New code (for example `auth.PasswordResetter`, `mail.Sender`, `api/account.go`) uses small interfaces, injected dependencies and single-purpose files |
+| 2026-12-10 | Refactor into handler, service and store layers, with typed `apperr` errors | Handlers had mixed HTTP, authorization rules and side effects (kicking sockets, audit). Services now own the rules and are unit-tested with fakes, and new transports or screens reuse them unchanged |
+| 2026-12-10 | Front end split into ES modules per screen, still without a build step | `app.js` had grown to 500 lines mixing routing, API calls and every view. Native modules keep the no-build, CSP-friendly setup |
 | 2026-12-10 | Admin access to private notes is logged, not blocked | "Admin has all permissions" was the requirement; the audit log gives accountability |
 
 ## 13. Changelog
 
+* **2026-12-10.** SOLID refactor (no behaviour change):
+  * New service packages `internal/notes` and `internal/admin`, plus
+    `internal/apperr` and `internal/audit`.
+  * `internal/auth` split into `accounts.go`, `sessions.go` and
+    `password.go`; `internal/store` split by area.
+  * `internal/api` reduced to thin handlers over consumer-side interfaces;
+    `main.go` is the composition root.
+  * Password reset now disconnects the user's live sockets and is audited.
+  * `web/static/app.js` split into modules (`api.js`, `views/*`, …).
+  * Labels no longer wrap the email hint or the "Forgot password?" link, so
+    each input's accessible name is exactly its label.
+  * New Playwright browser test (`test/ui`).
 * **2026-12-10.** Usernames and password reset:
   * Sign-in by username (migration `003`, which backfills existing users),
     with email kept private for recovery.

@@ -6,8 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"log/slog"
 	"sort"
 	"sync"
 	"testing"
@@ -61,7 +59,7 @@ func (f *fakeStore) SaveSnapshot(ctx context.Context, id string, seq int64, ydoc
 }
 
 func newTestManager(fs *fakeStore, max int) *Manager {
-	return NewManager(fs, max, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	return NewManager(fs, max)
 }
 
 func user(id int64) store.User { return store.User{ID: id, Name: fmt.Sprintf("u%d", id)} }
@@ -288,5 +286,27 @@ func TestNotesWithUser(t *testing.T) {
 	}
 	if len(m.NotesWithUser(3)) != 0 {
 		t.Fatal("user 3 is not connected anywhere")
+	}
+}
+
+func TestDisconnectUser(t *testing.T) {
+	ctx := context.Background()
+	m := newTestManager(&fakeStore{}, 10)
+	a1, a2, b := NewClient(user(1)), NewClient(user(1)), NewClient(user(2))
+	m.Join(ctx, "x", a1)
+	m.Join(ctx, "y", a2)
+	m.Join(ctx, "x", b)
+	m.DisconnectUser(1, "bye")
+	for _, c := range []*Client{a1, a2} {
+		select {
+		case <-c.Done:
+		default:
+			t.Fatal("all of user 1's connections must close")
+		}
+	}
+	select {
+	case <-b.Done:
+		t.Fatal("user 2 must stay connected")
+	default:
 	}
 }

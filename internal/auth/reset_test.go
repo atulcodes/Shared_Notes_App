@@ -51,6 +51,14 @@ func (f *fakeResetStore) ConsumePasswordReset(_ context.Context, h []byte, newHa
 	return store.User{}, store.ErrNotFound
 }
 
+type fakeLive struct{ disconnected []int64 }
+
+func (f *fakeLive) DisconnectUser(id int64, _ string) { f.disconnected = append(f.disconnected, id) }
+
+type nopAudit struct{}
+
+func (nopAudit) Record(store.User, string, ...any) {}
+
 type fakeSender struct{ sent []mail.Message }
 
 func (f *fakeSender) Send(_ context.Context, m mail.Message) error {
@@ -64,8 +72,8 @@ func newResetter() (*PasswordResetter, *fakeResetStore, *fakeSender) {
 	}}
 	snd := &fakeSender{}
 	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	return &PasswordResetter{Store: st, Mail: snd, BaseURL: "https://notes.test", TTL: 30 * time.Minute,
-		Now: func() time.Time { return now }}, st, snd
+	return &PasswordResetter{Store: st, Mail: snd, Live: &fakeLive{}, Audit: nopAudit{},
+		BaseURL: "https://notes.test", TTL: 30 * time.Minute, Now: func() time.Time { return now }}, st, snd
 }
 
 var tokenRe = regexp.MustCompile(`#/reset\?token=(\S+)`)
@@ -99,6 +107,9 @@ func TestResetFlow(t *testing.T) {
 	u, err := p.Reset(context.Background(), token, "new-password-1")
 	if err != nil || u.ID != 7 {
 		t.Fatalf("reset: %v %+v", err, u)
+	}
+	if got := p.Live.(*fakeLive).disconnected; len(got) != 1 || got[0] != 7 {
+		t.Fatalf("live connections should be closed, got %v", got)
 	}
 	if bcrypt.CompareHashAndPassword([]byte(st.newHash), []byte("new-password-1")) != nil {
 		t.Fatal("stored hash doesn't match the new password")

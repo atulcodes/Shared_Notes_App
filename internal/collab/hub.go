@@ -14,7 +14,6 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
-	"log/slog"
 	"sort"
 	"sync"
 
@@ -84,14 +83,13 @@ type Store interface {
 type Manager struct {
 	store      Store
 	maxEditors int
-	log        *slog.Logger
 
 	mu   sync.Mutex
 	hubs map[string]*Hub
 }
 
-func NewManager(s Store, maxEditors int, log *slog.Logger) *Manager {
-	return &Manager{store: s, maxEditors: maxEditors, log: log, hubs: map[string]*Hub{}}
+func NewManager(s Store, maxEditors int) *Manager {
+	return &Manager{store: s, maxEditors: maxEditors, hubs: map[string]*Hub{}}
 }
 
 // Hub serialises all edits of one note. Holding mu while writing to the DB
@@ -313,6 +311,13 @@ func (m *Manager) NotesWithUser(userID int64) []string {
 		h.mu.Unlock()
 	}
 	return ids
+}
+
+// DisconnectUser closes all of a user's live connections, on every note.
+func (m *Manager) DisconnectUser(userID int64, reason string) {
+	for _, noteID := range m.NotesWithUser(userID) {
+		m.Kick(noteID, userID, reason)
+	}
 }
 
 // ActiveHubs returns the number of notes currently open (for metrics/tests).

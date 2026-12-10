@@ -39,11 +39,12 @@ type snapshotMsg struct {
 }
 
 func (s *Server) collabSocket(w http.ResponseWriter, r *http.Request, u store.User) {
-	m, ok := s.noteFor(w, r, u)
-	if !ok {
+	m, err := s.Notes.Open(r.Context(), u, r.PathValue("id"))
+	if err != nil {
+		s.fail(w, r, err)
 		return
 	}
-	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{OriginPatterns: s.AllowedOrigins})
+	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{OriginPatterns: s.Options.AllowedOrigins})
 	if err != nil {
 		return // Accept already wrote the HTTP error
 	}
@@ -54,7 +55,7 @@ func (s *Server) collabSocket(w http.ResponseWriter, r *http.Request, u store.Us
 	defer cancel()
 
 	client := collab.NewClient(u)
-	hub, err := s.Collab.Join(r.Context(), m.ID, client)
+	hub, err := s.Live.Join(r.Context(), m.ID, client)
 	if err != nil {
 		code := websocket.StatusInternalError
 		if errors.Is(err, collab.ErrNoteFull) || errors.Is(err, collab.ErrTooManyConns) {
