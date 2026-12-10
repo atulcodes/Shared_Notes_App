@@ -64,6 +64,14 @@ route();
 
 async function route() {
   const hash = location.hash.slice(1) || "/";
+  const [path, query = ""] = hash.split("?");
+
+  // A reset link works whether or not this browser is signed in.
+  if (path === "/reset") {
+    closeNote();
+    state.shell = null;
+    return showAuth("reset", new URLSearchParams(query).get("token") || "");
+  }
   if (!state.me) {
     try {
       state.me = await api("GET", "/api/me");
@@ -71,12 +79,13 @@ async function route() {
       state.me = null;
     }
   }
+  const authMode = path.slice(1);
   if (!state.me) {
     closeNote();
     state.shell = null;
-    return showAuth(hash === "/register" ? "register" : "login");
+    return showAuth(AUTH_MODES[authMode] ? authMode : "login");
   }
-  if (hash === "/login" || hash === "/register") return (location.hash = "#/");
+  if (AUTH_MODES[authMode]) return (location.hash = "#/");
 
   if (!state.shell) showShell();
   state.shell.adminLink.classList.toggle("active", hash === "/admin");
@@ -87,38 +96,77 @@ async function route() {
 }
 
 // ---------- auth ----------
-function showAuth(mode) {
+// Each mode lists the form fields it shows and how it submits.
+const AUTH_MODES = {
+  login: {
+    heading: "Welcome back", sub: "Sign in with your username.",
+    fields: ["username", "password"], submit: "Sign in", forgot: true,
+    switchText: "New here?", switchLabel: "Create an account", switchTo: "register",
+    send: (f) => api("POST", "/api/auth/login", { username: f.elements.username.value, password: f.elements.password.value }),
+  },
+  register: {
+    heading: "Create your account", sub: "Write notes, share them, edit together.",
+    fields: ["username", "name", "email", "password"], submit: "Create account", newPassword: true,
+    switchText: "Already have an account?", switchLabel: "Sign in", switchTo: "login",
+    send: (f) => api("POST", "/api/auth/register", {
+      username: f.elements.username.value, name: f.elements.name.value, email: f.elements.email.value, password: f.elements.password.value,
+    }),
+  },
+  forgot: {
+    heading: "Forgot your password?",
+    sub: "Enter the email on your account. We'll send a link to set a new password, and remind you of your username.",
+    fields: ["email"], submit: "Send reset link",
+    switchText: "Remembered it?", switchLabel: "Sign in", switchTo: "login",
+    send: (f) => api("POST", "/api/auth/forgot", { email: f.elements.email.value }),
+    done: (res) => res.message, // stay on the page and show this
+  },
+  reset: {
+    heading: "Choose a new password", sub: "You'll be signed out on all other devices.",
+    fields: ["password"], submit: "Set password and sign in", newPassword: true,
+    switchText: "", switchLabel: "Back to sign in", switchTo: "login",
+    send: (f, token) => api("POST", "/api/auth/reset", { token, password: f.elements.password.value }),
+  },
+};
+
+function showAuth(mode, token) {
+  const cfg = AUTH_MODES[mode];
   const r = render("tpl-auth");
-  const reg = mode === "register";
-  r.heading.textContent = reg ? "Create your account" : "Welcome back";
-  r.sub.textContent = reg ? "Write notes, share them, edit together." : "Sign in to your notes.";
-  r.nameRow.hidden = !reg;
-  r.submit.textContent = reg ? "Create account" : "Sign in";
-  r.switchText.textContent = reg ? "Already have an account?" : "New here?";
-  r.switchLink.textContent = reg ? "Sign in" : "Create an account";
-  r.switchLink.href = reg ? "#/login" : "#/register";
-  r.form.password.autocomplete = reg ? "new-password" : "current-password";
+  r.heading.textContent = cfg.heading;
+  r.sub.textContent = cfg.sub;
+  for (const f of ["username", "name", "email", "password"]) r[`${f}Row`].hidden = !cfg.fields.includes(f);
+  r.emailHint.hidden = mode !== "register";
+  r.forgotLink.hidden = !cfg.forgot;
+  r.form.elements.password.autocomplete = cfg.newPassword ? "new-password" : "current-password";
+  r.submit.textContent = cfg.submit;
+  r.switchText.textContent = cfg.switchText;
+  r.switchLink.textContent = cfg.switchLabel;
+  r.switchLink.href = `#/${cfg.switchTo}`;
+
+  const show = (el, msg) => { el.textContent = msg || ""; el.hidden = !msg; };
+  if (mode === "reset" && !token) {
+    show(r.error, "This reset link is incomplete. Request a new one.");
+    r.submit.disabled = true;
+  }
 
   r.form.addEventListener("submit", async (e) => {
     e.preventDefault();
-    r.error.hidden = true;
+    show(r.error);
+    show(r.notice);
     r.submit.disabled = true;
-    const f = r.form;
     try {
-      const body = { email: f.email.value, password: f.password.value };
-      if (reg) body.name = f.name.value;
-      state.me = await api("POST", reg ? "/api/auth/register" : "/api/auth/login", body);
+      const res = await cfg.send(r.form, token);
+      if (cfg.done) return show(r.notice, cfg.done(res));
+      state.me = res;
       location.hash = "#/";
       route();
     } catch (err) {
-      r.error.textContent = err.message;
-      r.error.hidden = false;
+      show(r.error, err.message);
     } finally {
       r.submit.disabled = false;
     }
   });
   app.replaceChildren(r.root);
-  (reg ? r.form.name : r.form.email).focus();
+  r.form.elements[cfg.fields[0]].focus();
 }
 
 // ---------- shell & list ----------
@@ -305,7 +353,7 @@ async function openShare(meta) {
     r.people.replaceChildren(...people.map((p) => {
       const li = el("li");
       const who = el("div", "who");
-      who.append(el("div", null, p.id === state.me.id ? `${p.name} (you)` : p.name), el("div", null, p.email));
+      who.append(el("div", null, p.id === state.me.id ? `${p.name} (you)` : p.name), el("div", null, `@${p.username}`));
       li.append(avatar(p.name, p.id), who);
       if (p.role === "owner") li.append(el("span", "role", "Owner"));
       else if (isOwner || p.id === state.me.id) {
@@ -329,9 +377,9 @@ async function openShare(meta) {
   r.form.addEventListener("submit", async (e) => {
     e.preventDefault();
     showError("");
-    const input = r.form.email;
+    const input = r.form.elements.username;
     try {
-      await api("POST", `/api/notes/${meta.id}/collaborators`, { email: input.value });
+      await api("POST", `/api/notes/${meta.id}/collaborators`, { username: input.value });
       input.value = "";
       const n = state.notes.find((x) => x.id === meta.id);
       if (n) n.shared = true;
@@ -340,7 +388,7 @@ async function openShare(meta) {
   });
 
   r.root.showModal();
-  if (isOwner) r.form.email.focus();
+  if (isOwner) r.form.elements.username.focus();
   refresh();
 }
 
@@ -395,12 +443,12 @@ function showAdmin() {
   const userRow = (u) => {
     const title = el("div", null, u.name);
     if (u.userType !== "std") title.append(el("span", `badge ${u.userType}`, typeLabel(u.userType)));
-    const sub = `${u.email} · joined ${timeAgo(u.createdAt)} · ${u.ownedNotes} owned · ${u.sharedWith} shared with them`;
+    const sub = `@${u.username} · ${u.email} · joined ${timeAgo(u.createdAt)} · ${u.ownedNotes} owned · ${u.sharedWith} shared with them`;
     const self = u.id === state.me.id;
     const actions = self ? [el("span", "role", "You")] : [
       typeSelect(u),
       button("Delete", "ghost danger", act(async () => {
-        if (!confirm(`Delete ${u.name} (${u.email})? Their ${u.ownedNotes} note(s) will be deleted for everyone.`)) return;
+        if (!confirm(`Delete ${u.name} (@${u.username})? Their ${u.ownedNotes} note(s) will be deleted for everyone.`)) return;
         await api("DELETE", `/api/admin/users/${u.id}`);
         loadNotes(); // their notes may have been in my list
       })),
@@ -430,7 +478,7 @@ function showAdmin() {
 
   const noteRow = (n) => {
     const title = el("div", null, n.title || "Untitled");
-    const sub = `${n.ownerName} (${n.ownerEmail}) · ${n.editors} editor${n.editors === 1 ? "" : "s"} · ${timeAgo(n.updatedAt)}`;
+    const sub = `${n.ownerName} (@${n.ownerUsername}) · ${n.editors} editor${n.editors === 1 ? "" : "s"} · ${timeAgo(n.updatedAt)}`;
     const open = el("a", "btn small ghost", "Open");
     open.href = `#/n/${n.id}`;
     return row(null, title, sub, [
@@ -448,7 +496,7 @@ function showAdmin() {
     tab = t;
     r.tabUsers.classList.toggle("active", t === "users");
     r.tabNotes.classList.toggle("active", t === "notes");
-    r.search.placeholder = t === "users" ? "Search name or email" : "Search title or owner";
+    r.search.placeholder = t === "users" ? "Search username, name or email" : "Search title or owner";
     load();
   };
   r.tabUsers.addEventListener("click", () => select("users"));

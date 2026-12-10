@@ -18,19 +18,24 @@
         <h1 data-ref="heading">Welcome back</h1>
         <p class="muted" data-ref="sub">Sign in to your notes.</p>
         <form data-ref="form" novalidate>
-          <label data-ref="nameRow" hidden>Name
+          <label data-ref="usernameRow">Username
+            <input name="username" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="32">
+          </label>
+          <label data-ref="nameRow" hidden>Display name <span class="opt">optional</span>
             <input name="name" autocomplete="name" maxlength="80">
           </label>
-          <label>Email
-            <input name="email" type="email" autocomplete="email" required>
+          <label data-ref="emailRow" hidden>Email
+            <input name="email" type="email" autocomplete="email" maxlength="254">
+            <span class="hint" data-ref="emailHint">Private. Only used to reset your password.</span>
           </label>
-          <label>Password
-            <input name="password" type="password" autocomplete="current-password" required minlength="8">
+          <label data-ref="passwordRow"><span class="label-line">Password <a class="forgot" data-ref="forgotLink" href="#/forgot">Forgot password?</a></span>
+            <input name="password" type="password" autocomplete="current-password" maxlength="72">
           </label>
           <p class="error" data-ref="error" hidden></p>
+          <p class="notice" data-ref="notice" hidden></p>
           <button class="btn primary block" data-ref="submit">Sign in</button>
         </form>
-        <p class="switch muted"><span data-ref="switchText">New here?</span> <a href="#/register" data-ref="switchLink">Create an account</a></p>
+        <p class="switch muted"><span data-ref="switchText"></span> <a data-ref="switchLink"></a></p>
       </div>
     </main>
   </template>
@@ -105,7 +110,7 @@
         <button class="btn ghost icon" aria-label="Close">×</button>
       </form>
       <form class="share-form" data-ref="form" hidden>
-        <input type="email" name="email" placeholder="Email address" required aria-label="Email to share with">
+        <input name="username" placeholder="Username" required autocapitalize="none" spellcheck="false" aria-label="Username to share with">
         <button class="btn primary">Invite</button>
       </form>
       <p class="error" data-ref="error" hidden></p>

@@ -61,6 +61,11 @@ label input:focus, .search:focus, .share-form input:focus { border-color: var(--
 .auth-card > p { margin: 0 0 24px; }
 .auth-card form { display: grid; gap: 14px; }
 .switch { font-size: 14px; margin-top: 20px; }
+.label-line { display: flex; justify-content: space-between; align-items: baseline; }
+.forgot { font-weight: 400; color: var(--muted); text-decoration: none; }
+.forgot:hover { color: var(--text); text-decoration: underline; }
+.opt, .hint { font-weight: 400; color: var(--muted); font-size: 12px; }
+.notice { margin: 0; font-size: 13px; padding: 10px 12px; border-radius: 8px; background: var(--hover); }
 
 /* shell */
 .shell { display: grid; grid-template-columns: 280px 1fr; height: 100%; }
