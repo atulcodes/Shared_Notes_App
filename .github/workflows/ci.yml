@@ -1,0 +1,33 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: go vet ./...
+      - run: go test -race ./...
+
+  e2e:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Start app + Postgres
+        run: |
+          AUTH_RATE_PER_MIN=1000 docker compose up -d --build --wait
+          timeout 60 sh -c 'until curl -sf localhost:8080/healthz; do sleep 1; done'
+      - name: End-to-end collaboration test
+        run: ./test/e2e/run.sh
+      - if: failure()
+        run: docker compose logs app
