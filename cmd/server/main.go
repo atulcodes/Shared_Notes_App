@@ -92,8 +92,9 @@ func newServer(cfg config.Config, st *store.Store, log *slog.Logger) *api.Server
 	auditor := audit.Logger{Log: log}
 	mailer := newMailSender(cfg.SMTP, log)
 	return &api.Server{
-		Accounts: &auth.Accounts{Store: st, Log: log},
-		Sessions: &auth.Sessions{Store: st, TTL: cfg.SessionTTL, SecureCookies: cfg.SecureCookies},
+		Accounts:  &auth.Accounts{Store: st, Log: log},
+		Usernames: &auth.UsernameChecker{Store: st, Log: log},
+		Sessions:  &auth.Sessions{Store: st, TTL: cfg.SessionTTL, SecureCookies: cfg.SecureCookies},
 		Resets: &auth.PasswordResetter{
 			Store: st, Mail: mailer, Live: live, Audit: auditor, Log: log,
 			BaseURL: cfg.BaseURL, TTL: cfg.ResetTTL,

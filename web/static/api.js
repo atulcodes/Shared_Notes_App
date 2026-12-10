@@ -44,6 +44,7 @@ const q = (s) => encodeURIComponent(s.trim());
 export const account = {
   me: () => request("GET", "/api/me"),
   login: (username, password) => request("POST", "/api/auth/login", { username, password }),
+  checkUsername: (username) => request("GET", `/api/auth/username-availability?username=${q(username)}`),
   register: (fields) => request("POST", "/api/auth/register", fields),
   logout: () => request("POST", "/api/auth/logout", {}),
   forgotPassword: (email) => request("POST", "/api/auth/forgot", { email }),

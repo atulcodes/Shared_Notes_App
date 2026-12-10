@@ -9,7 +9,16 @@ import (
 	"github.com/atulcodes/Shared_Notes_App/internal/apperr"
 )
 
-var usernameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_.-]{2,31}$`)
+var (
+	usernameRe      = regexp.MustCompile(`^[a-z0-9][a-z0-9_.-]{2,31}$`)
+	usernameCharsRe = regexp.MustCompile(`^[a-z0-9_.-]*$`)
+)
+
+// Username length limits (also enforced by the users_username_format CHECK).
+const (
+	minUsernameLen = 3
+	maxUsernameLen = 32
+)
 
 // NormalizeUsername trims and lower-cases a username (usernames are case-insensitive).
 func NormalizeUsername(s string) string { return strings.ToLower(strings.TrimSpace(s)) }
@@ -19,10 +28,30 @@ func NormalizeEmail(s string) string { return strings.ToLower(strings.TrimSpace(
 
 // ValidateUsername expects a normalized username.
 func ValidateUsername(u string) error {
-	if !usernameRe.MatchString(u) {
-		return apperr.New(apperr.Invalid, "username must be 3–32 characters: letters, numbers, '.', '_' or '-', starting with a letter or number")
+	if msg := usernameProblem(u); msg != "" {
+		return apperr.New(apperr.Invalid, msg)
 	}
 	return nil
+}
+
+// usernameProblem explains, in plain words, what is wrong with a
+// normalized username, or returns "" if it is valid.
+func usernameProblem(u string) string {
+	switch {
+	case u == "":
+		return "Choose a username"
+	case !usernameCharsRe.MatchString(u):
+		return "Use only a–z, 0–9, dots (.), dashes (-) and underscores (_)"
+	case u[0] == '.' || u[0] == '_' || u[0] == '-':
+		return "Start with a letter or a number"
+	case len(u) < minUsernameLen:
+		return "A bit longer: at least 3 characters"
+	case len(u) > maxUsernameLen:
+		return "Too long: at most 32 characters"
+	case !usernameRe.MatchString(u):
+		return "Use 3–32 letters, numbers, dots, dashes or underscores"
+	}
+	return ""
 }
 
 // ValidateEmail expects a normalized email.

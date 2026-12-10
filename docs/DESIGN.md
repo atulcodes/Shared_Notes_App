@@ -7,7 +7,7 @@
 | | |
 |---|---|
 | Status | v1 implemented |
-| Last updated | 2026-12-10 (production and local environments, one-button deploy) |
+| Last updated | 2026-12-10 (live username availability on registration) |
 | Repo | https://github.com/atulcodes/Shared_Notes_App |
 
 ---
@@ -294,6 +294,19 @@ server has not issued (`S > lastSeq`) is rejected. This argument assumes a
 * **Identity.** Users sign in with a **username**, which is case-insensitive.
   It must be 3–32 characters from `a-z`, `0-9`, `.`, `_` and `-`, starting
   with a letter or digit. It is enforced by the API and by a DB `CHECK`.
+  Usernames are **unique** regardless of case (`citext` with a `UNIQUE`
+  constraint), and an unactivated account holds its username until it is
+  cleaned up (§6.3).
+  * **Live availability.** As the user types on the registration form, it
+    asks `GET /api/auth/username-availability` (debounced by 350 ms) and
+    shows the answer under the field: a format hint, a specific format
+    problem, "@name is available" or "@name is already taken" with up to
+    three **free** alternatives that fill the field in one click.
+    `auth.UsernameChecker` owns the rules and the suggestions (it checks
+    them all in one query), so the browser never duplicates them, and
+    registering still returns 409 if the name was taken meanwhile; the form
+    then re-checks and shows alternatives. Usernames are public (they are
+    how notes are shared), so this reveals nothing new.
   * The **email is private**. Only the user and admins see it, and it is
     used only for activation, email changes and password recovery (§6.3).
   * Sharing works **by username only** (an email is not looked up), and
@@ -304,7 +317,9 @@ server has not issued (`S > lastSeq`) is rejected. This argument assumes a
   against a dummy hash so timing doesn't reveal which accounts exist.
 * **Rate limiting.** Login, register, resend-activation, forgot, reset and
   verify-email allow 10 attempts per minute per IP
-  (in memory, `AUTH_RATE_PER_MIN`). Behind the ALB the client IP comes from
+  (in memory, `AUTH_RATE_PER_MIN`). The username availability check runs
+  as people type, so it has a separate bucket of 6× that (60 per minute by
+  default) and can't use up anyone's sign-in attempts. Behind the ALB the client IP comes from
   the last `X-Forwarded-For` hop (`TRUST_PROXY=true`).
 * **CSRF.** `SameSite=Lax` cookies, and state-changing requests must be
   `application/json` (cross-site forms can't send that without a preflight,
@@ -473,6 +488,7 @@ activation link") before they can use the app. Admins keep their type.
 
 | Method & path | Who | Purpose |
 |---|---|---|
+| `GET /api/auth/username-availability?username=` | public | Is the username valid and free? Always `200 {username,available,reason?,message,suggestions?}`: `username` normalized, `reason` `invalid` or `taken`, `message` ready to show, `suggestions` up to 3 free alternatives when taken. `Cache-Control: no-store`. Its own per-IP limit (§6, Rate limiting) |
 | `POST /api/auth/register` `{username,email,password,name?}` | public | Create an **inactive** account and email its activation link → `201 {username,message}`, **no session**. `username` and `email` are required; without `name` the username is shown. 409 only for a taken username (§6.3) |
 | `POST /api/auth/login` `{username,password}` | public | Sign in → the user. 401 for wrong credentials; `403 {code:"not_activated"}` if the password is right but the account isn't activated |
 | `POST /api/auth/activation` `{username,password}` | public | Resend the activation link → `202 {message}`. 401 wrong credentials, 409 already active, 429 within the cooldown |
@@ -642,7 +658,7 @@ App → DB on 5432 only. RDS is not publicly accessible.
 | `TRUST_PROXY` | `false` | Set to `true` behind the ALB (client IP from `X-Forwarded-For`) |
 | `SESSION_TTL_HOURS` | 336 | 14 days |
 | `MAX_EDITORS_PER_NOTE` | 10 | Distinct users connected to one note at once |
-| `AUTH_RATE_PER_MIN` | 10 | Login/register attempts per IP per minute |
+| `AUTH_RATE_PER_MIN` | 10 | Login/register attempts per IP per minute. The username availability check allows 6× this |
 | `ALLOWED_ORIGINS` | none | Extra WebSocket origins (comma-separated host patterns) |
 | `ADMIN_EMAILS` | none | Comma-separated emails whose account becomes `admin` once it **verifies** the email (§6.1, §6.3) |
 | `APP_BASE_URL` | `http://localhost:8080` | Public URL used in emailed links (must be absolute http/https) |
@@ -760,6 +776,8 @@ production they are JSON lines on stdout, collected by CloudWatch Logs.
 | 2026-12-10 | Logging with stdlib `log/slog`, request and user IDs carried in the context by a wrapping handler | No dependency; every layer logs with `ctx` and gets correlation for free, including the audit log and background email sends. JSON in production for CloudWatch Logs Insights |
 | 2026-12-10 | Expected rejections (4xx) at `debug`, the access line at `info`, 5xx at `error` | Production logs stay readable and alarms can key on `level=ERROR`, while debug still explains every refusal |
 | 2026-12-10 | Admin access to private notes is logged, not blocked | "Admin has all permissions" was the requirement; the audit log gives accountability |
+| 2026-12-10 | Live username availability checked by the server, not by rules copied into the browser | One source of truth for the format and messages; the form just debounces and displays. Suggestions are checked in the same query, so every one offered is free |
+| 2026-12-10 | Availability check allowed despite revealing that a username exists | Usernames are already public: sharing is by username and registering a taken one says so. The separate rate limit keeps it from being a fast enumeration tool |
 | 2026-12-10 | Two environments: local (docker compose) and production (AWS Mumbai); no staging | The user's request. Local already mirrors production's stack (Postgres, SMTP via Mailpit); a staging copy would double the AWS bill for a small app |
 | 2026-12-10 | Production deploys by a manual button (`workflow_dispatch`), not on every push to `main`; no approval step | The user wants to choose when production changes, with one click. A required-reviewer gate can be added to the `production` environment later without code changes |
 | 2026-12-10 | The deploy job runs in a GitHub Environment, and the IAM role trusts only `environment:production` | Only workflows targeting that environment (restricted to `main` and `v*` tags) can assume the AWS role; a PR or other branch can't |
@@ -769,6 +787,13 @@ production they are JSON lines on stdout, collected by CloudWatch Logs.
 
 ## 13. Changelog
 
+* **2026-12-10.** Live username availability: the registration form says,
+  as you type, whether a username is free, explains format problems in
+  plain words, and offers up to three free alternatives (one click to use).
+  New `GET /api/auth/username-availability`, `auth.UsernameChecker`,
+  `store.TakenUsernames`; more specific username validation messages;
+  its own per-IP rate limit (6× `AUTH_RATE_PER_MIN`). No schema change:
+  usernames were already unique case-insensitively.
 * **2026-12-10.** Production and local environments:
   * **One-button deploy.** `deploy.yml` now runs only from **Actions →
     Deploy to production → Run workflow** (optional `commit` input for

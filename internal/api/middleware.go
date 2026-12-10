@@ -134,8 +134,16 @@ func (s *Server) requirePermission(p rbac.Permission, fn userHandler) http.Handl
 
 // limited applies the per-IP limit for unauthenticated account endpoints.
 func (s *Server) limited(fn http.HandlerFunc) http.HandlerFunc {
+	return s.limitedBy(s.authLimiter, fn)
+}
+
+// usernameChecksPerAuthAttempt sizes the username-check budget relative to
+// AUTH_RATE_PER_MIN (default 10 → 60 checks per IP per minute).
+const usernameChecksPerAuthAttempt = 6
+
+func (s *Server) limitedBy(l *ipLimiter, fn http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if !s.authLimiter.allow(s.clientIP(r)) {
+		if !l.allow(s.clientIP(r)) {
 			s.Log.WarnContext(r.Context(), "rate limit hit", "path", r.URL.Path, "ip", s.clientIP(r))
 			writeErr(w, http.StatusTooManyRequests, "too many attempts, try again in a minute")
 			return

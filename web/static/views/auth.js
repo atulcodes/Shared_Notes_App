@@ -2,11 +2,12 @@
 // reset password. Each mode is data: add a screen by adding an entry to
 // AUTH_MODES. Optional hooks: done(res) shows a message instead of signing
 // in; oneShot hides the form after success; onError(err, r) handles
-// specific errors.
+// specific errors; usernameCheck shows live username availability.
 import * as api from "/api.js";
 import { app, render, showMessage } from "/dom.js";
 import { navigate } from "/router.js";
 import { state } from "/state.js";
+import { attachUsernameCheck } from "/views/username-check.js";
 
 const value = (form, name) => form.elements[name].value;
 
@@ -24,12 +25,19 @@ export const AUTH_MODES = {
   register: {
     heading: "Create your account", sub: "Write notes, share them, edit together.",
     fields: ["username", "name", "email", "password"], submit: "Create account", newPassword: true, emailHint: true,
+    usernameCheck: true,
     switchText: "Already have an account?", switchLabel: "Sign in", switchTo: "login",
     send: (f) => api.account.register({
       username: value(f, "username"), name: value(f, "name"), email: value(f, "email"), password: value(f, "password"),
     }),
     done: (res) => res.message, // "check your inbox": no session until activated
     oneShot: true,
+    // Someone registered the name since it was checked: show alternatives.
+    onError: (err, r) => {
+      if (err.status !== 409) return;
+      r.usernameCheck?.recheck();
+      r.form.elements.username.focus();
+    },
   },
   forgot: {
     heading: "Forgot your password?",
@@ -64,6 +72,7 @@ export function showAuth(mode, token = "") {
   r.sub.textContent = cfg.sub;
   for (const f of ["username", "name", "email", "password"]) r[`${f}Row`].hidden = !cfg.fields.includes(f);
   r.emailHint.hidden = !cfg.emailHint;
+  if (cfg.usernameCheck) r.usernameCheck = attachUsernameCheck(r);
   r.forgotLink.hidden = !cfg.forgot;
   r.form.elements.password.autocomplete = cfg.newPassword ? "new-password" : "current-password";
   r.submit.textContent = cfg.submit;
@@ -101,7 +110,7 @@ export function showAuth(mode, token = "") {
       if (cfg.done) {
         showMessage(r.notice, cfg.done(res));
         if (cfg.oneShot) {
-          r.submit.hidden = r.forgotLink.hidden = r.emailHint.hidden = true;
+          r.submit.hidden = r.forgotLink.hidden = r.emailHint.hidden = r.usernameStatus.hidden = true;
           for (const f of cfg.fields) r[`${f}Row`].hidden = true;
         }
         return;

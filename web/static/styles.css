@@ -89,6 +89,19 @@ label input:focus, .search:focus, .share-form input:focus { border-color: var(--
 .forgot { justify-self: end; margin-top: -8px; font-size: 13px; color: var(--muted); text-decoration: none; }
 .forgot:hover { color: var(--text); text-decoration: underline; }
 .hint { margin: -8px 0 0; color: var(--muted); font-size: 12px; }
+.field-status { margin: -8px 0 0; min-height: 18px; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; font-size: 12px; color: var(--muted); }
+.field-status .icon { font-weight: 700; }
+.field-status .icon:empty { display: none; }
+.field-status[data-state=ok] { color: var(--ok); }
+.field-status[data-state=taken], .field-status[data-state=invalid] { color: var(--danger); }
+.field-status[data-state=checking] .icon { animation: status-pulse 1s ease-in-out infinite; }
+.field-status .suggestions { display: contents; }
+.field-status .suggestions > span { color: var(--muted); }
+.suggestion { font: inherit; font-size: 12px; font-weight: 500; padding: 2px 9px; border-radius: 999px; border: 1px solid var(--line); background: var(--panel); color: var(--text); cursor: pointer; }
+.suggestion:hover { border-color: var(--ok); color: var(--ok); }
+.suggestion:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+label input[data-check=ok] { border-color: var(--ok); }
+label input[data-check=taken], label input[data-check=invalid] { border-color: var(--danger); }
 .notice { margin: 0; font-size: 13px; padding: 10px 12px; border-radius: 8px; background: var(--accent-soft); }
 
 /* shell */
@@ -128,7 +141,7 @@ label input:focus, .search:focus, .share-form input:focus { border-color: var(--
 @keyframes status-in { from { opacity: 0; transform: translateY(2px); } }
 @keyframes status-pulse { 50% { transform: scale(.6); opacity: .45; } }
 @media (prefers-reduced-motion: reduce) {
-  .status-dot, .status-label { animation: none !important; transition: none; }
+  .status-dot, .status-label, .field-status .icon { animation: none !important; transition: none; }
 }
 .presence { display: flex; }
 .presence .avatar { margin-left: -6px; border: 2px solid var(--bg); }

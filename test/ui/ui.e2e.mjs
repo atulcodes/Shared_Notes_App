@@ -81,6 +81,28 @@ await signUp(bob, "Bob Babbage");
 await activate(bob, "Bob Babbage");
 console.log("✓ register → can't sign in until activated → activate from email → sign in (password Show toggle)");
 
+// ---- live username availability while registering ----
+{
+  const c = await newUser("check");
+  await c.page.goto(`${BASE}/#/register`);
+  const field = c.page.getByLabel("Username", { exact: true });
+  const status = c.page.locator("#username-status");
+  await status.filter({ hasText: "3–32 characters" }).waitFor(); // hint before typing
+  await field.pressSequentially(ada.username.toUpperCase(), { delay: 20 }); // case-insensitive: still taken
+  await status.filter({ hasText: `@${ada.username} is already taken` }).waitFor();
+  assert.equal(await field.getAttribute("aria-invalid"), "true", "taken marks the field invalid");
+  const chips = status.locator(".suggestion");
+  assert.ok((await chips.count()) >= 1, "a taken name offers free alternatives");
+  const pick = (await chips.first().textContent()).slice(1);
+  await chips.first().click();
+  assert.equal(await field.inputValue(), pick, "a suggestion fills the field");
+  await status.filter({ hasText: `@${pick} is available` }).waitFor();
+  await field.fill("_no");
+  await status.filter({ hasText: "Start with a letter or a number" }).waitFor();
+  await c.ctx.close();
+}
+console.log("✓ username availability: hint, taken (any case) with suggestions, pick one, invalid format");
+
 // ---- create and write a note ----
 await ada.page.getByRole("button", { name: "New note" }).click();
 await ada.page.getByLabel("Title", { exact: true }).fill("Engine plans");

@@ -38,6 +38,19 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// usernameAvailability answers the registration form as the user types:
+// is this username valid and free, and if not, what is? Always 200 with a
+// friendly message, so the form needs no error handling for these cases.
+func (s *Server) usernameAvailability(w http.ResponseWriter, r *http.Request) {
+	res, err := s.Usernames.Check(r.Context(), r.URL.Query().Get("username"))
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store") // the answer changes when someone registers
+	writeJSON(w, http.StatusOK, res)
+}
+
 func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	var body struct{ Username, Password string }
 	if !decode(w, r, &body) {

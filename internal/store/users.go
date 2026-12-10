@@ -55,6 +55,26 @@ func (s *Store) CreateUser(ctx context.Context, n NewUser) (User, error) {
 	return u, err
 }
 
+// TakenUsernames returns which of the candidates belong to an account
+// (case-insensitive, like the username itself). One indexed lookup each.
+func (s *Store) TakenUsernames(ctx context.Context, candidates []string) (map[string]bool, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT c FROM unnest($1::text[]) AS c
+		WHERE EXISTS (SELECT 1 FROM users WHERE username = c::citext)`, candidates)
+	if err != nil {
+		return nil, err
+	}
+	taken := map[string]bool{}
+	for rows.Next() {
+		var c string
+		if err := rows.Scan(&c); err != nil {
+			return nil, err
+		}
+		taken[c] = true
+	}
+	return taken, rows.Err()
+}
+
 // UserByUsername returns the user and their password hash.
 func (s *Store) UserByUsername(ctx context.Context, username string) (User, string, error) {
 	var u User

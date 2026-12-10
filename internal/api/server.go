@@ -25,6 +25,11 @@ type Accounts interface {
 	ChangeEmail(ctx context.Context, u store.User, email, password string) (string, error)
 }
 
+// UsernameChecks tells the registration form whether a username is free.
+type UsernameChecks interface {
+	Check(ctx context.Context, username string) (auth.UsernameCheck, error)
+}
+
 // EmailVerification activates accounts and confirms email changes.
 type EmailVerification interface {
 	SendActivation(ctx context.Context, u store.User) error
@@ -85,19 +90,21 @@ type Options struct {
 }
 
 type Server struct {
-	Accounts Accounts
-	Sessions Sessions
-	Resets   PasswordResets
-	Verifier EmailVerification
-	Notes    Notes
-	Admin    Admin
-	Live     Live
-	Health   Health
-	Static   fs.FS
-	Log      *slog.Logger
-	Options  Options
+	Accounts  Accounts
+	Usernames UsernameChecks
+	Sessions  Sessions
+	Resets    PasswordResets
+	Verifier  EmailVerification
+	Notes     Notes
+	Admin     Admin
+	Live      Live
+	Health    Health
+	Static    fs.FS
+	Log       *slog.Logger
+	Options   Options
 
-	authLimiter *ipLimiter
+	authLimiter     *ipLimiter
+	usernameLimiter *ipLimiter
 }
 
 func (s *Server) Handler() http.Handler {
@@ -106,11 +113,16 @@ func (s *Server) Handler() http.Handler {
 		rate = 10
 	}
 	s.authLimiter = newIPLimiter(float64(rate)/60, rate)
+	// The username check runs as the user types (debounced), so it gets a
+	// separate, roomier budget that can't use up the login attempts.
+	checks := rate * usernameChecksPerAuthAttempt
+	s.usernameLimiter = newIPLimiter(float64(checks)/60, checks)
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", s.health)
 
 	mux.HandleFunc("POST /api/auth/register", s.limited(s.register))
+	mux.HandleFunc("GET /api/auth/username-availability", s.limitedBy(s.usernameLimiter, s.usernameAvailability))
 	mux.HandleFunc("POST /api/auth/login", s.limited(s.login))
 	mux.HandleFunc("POST /api/auth/logout", s.logout)
 	mux.HandleFunc("POST /api/auth/forgot", s.limited(s.forgotPassword))
