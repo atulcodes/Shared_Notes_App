@@ -12,6 +12,7 @@ const SETTLE_MS = 500;
 const stateOf = (text) =>
   text === "Saving…" ? "saving"
   : text === "Saved" ? "saved"
+  : text === "View only" ? "readonly"
   : /^Offline|^Disconnected/.test(text) ? "offline"
   : "connecting";
 

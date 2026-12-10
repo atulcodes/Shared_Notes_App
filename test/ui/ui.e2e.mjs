@@ -14,14 +14,14 @@ async function newUser(label) {
   const page = await ctx.newPage();
   page.on("pageerror", (e) => problems.push(`${label}: page error: ${e.message}`));
   page.on("console", (m) => {
-    // A 401 from /api/me is how the app learns it's signed out; the browser logs it.
-    if (m.type() === "error" && !/status of 401/.test(m.text())) problems.push(`${label}: console: ${m.text()}`);
+    // Expected rejections (signed out, not activated, cooldown) are logged by the browser itself.
+    if (m.type() === "error" && !/status of (401|403|429)/.test(m.text())) problems.push(`${label}: console: ${m.text()}`);
   });
   page.setDefaultTimeout(10000);
   return { ctx, page, username: `${label}_${run}`, email: `${label}-${run}@example.com`, password: "password123" };
 }
 
-async function register(u, name) {
+async function signUp(u, name) {
   await u.page.goto(`${BASE}/#/register`);
   await u.page.getByLabel("Username", { exact: true }).fill(u.username);
   await u.page.getByLabel("Display name (optional)").fill(name);
@@ -31,6 +31,27 @@ async function register(u, name) {
   await u.page.getByRole("button", { name: "Show password" }).click();
   assert.equal(await pw.getAttribute("type"), "text", "Show reveals the password");
   await u.page.getByRole("button", { name: "Create account" }).click();
+  await u.page.locator(".notice", { hasText: "activation link" }).waitFor();
+  assert.equal(await u.page.getByLabel("Username", { exact: true }).isVisible(), false, "form hidden once registered");
+}
+
+async function signIn(u, password = u.password) {
+  await u.page.goto(`${BASE}/#/login`);
+  await u.page.getByLabel("Username", { exact: true }).fill(u.username);
+  await u.page.getByLabel("Password", { exact: true }).fill(password);
+  await u.page.getByRole("button", { name: "Sign in" }).click();
+}
+
+// openEmailLink opens the link from the newest matching email in u's browser.
+async function openEmailLink(u, to, subjectRe) {
+  const text = await latestEmailText(to, subjectRe);
+  await u.page.goto(text.match(/(http\S+#\/\w+\?token=\S+)/)[1].replace(/^http:\/\/localhost:8080/, BASE));
+}
+
+async function activate(u, name) {
+  await openEmailLink(u, u.email, /Activate your/);
+  await u.page.locator(".notice", { hasText: "is activated" }).waitFor();
+  await signIn(u);
   await u.page.locator(".sidebar").waitFor();
   assert.equal(await u.page.locator(".me").textContent(), name, "display name from the form is saved");
 }
@@ -49,10 +70,16 @@ async function latestEmailText(to, subjectRe) {
 const ada = await newUser("ada");
 const bob = await newUser("bob");
 
-// ---- register both, sign-in validation ----
-await register(ada, "Ada Lovelace");
-await register(bob, "Bob Babbage");
-console.log("✓ register through the form (display name kept, password Show toggle)");
+// ---- register, then activate from the email ----
+await signUp(ada, "Ada Lovelace");
+await signIn(ada);
+await ada.page.locator(".error", { hasText: "isn't activated" }).waitFor();
+await ada.page.getByRole("button", { name: "Send a new activation link" }).click();
+await ada.page.locator(".error", { hasText: "just sent you an email" }).waitFor(); // cooldown after sign-up
+await activate(ada, "Ada Lovelace");
+await signUp(bob, "Bob Babbage");
+await activate(bob, "Bob Babbage");
+console.log("✓ register → can't sign in until activated → activate from email → sign in (password Show toggle)");
 
 // ---- create and write a note ----
 await ada.page.getByRole("button", { name: "New note" }).click();
@@ -62,50 +89,56 @@ await ada.page.locator(".status", { hasText: "Saved" }).waitFor();
 await ada.page.locator(".note-item.active .t", { hasText: "Engine plans" }).waitFor(); // debounced refresh
 console.log("✓ create note, autosave, sidebar updates");
 
-// ---- share by username ----
+// ---- share by username, view only ----
 await ada.page.getByRole("button", { name: "Share" }).click();
 await ada.page.getByLabel("Username to share with").fill(`@${bob.username}`);
+await ada.page.getByLabel("Access", { exact: true }).selectOption("viewer");
 await ada.page.getByRole("button", { name: "Invite" }).click();
-await ada.page.locator(".people li", { hasText: `@${bob.username}` }).waitFor();
+const bobRow = ada.page.locator(".people li", { hasText: `@${bob.username}` });
+await bobRow.waitFor();
+assert.equal(await bobRow.getByRole("combobox").inputValue(), "viewer");
 assert.equal(await ada.page.locator(".people").getByText(bob.email).count(), 0, "emails stay private");
 await ada.page.keyboard.press("Escape");
-console.log("✓ share by @username; collaborator emails hidden");
 
-// ---- live co-editing ----
 await bob.page.reload();
 // The list title is projected at compaction (~2.5 s after typing stops), so find it by owner.
 await bob.page.locator(".note-item", { hasText: "from Ada Lovelace" }).click();
 const bobBody = bob.page.getByLabel("Note", { exact: true });
-await assert.doesNotReject(async () => {
-  await bob.page.waitForFunction(() => document.querySelector("textarea.body")?.value === "Step one: gears.");
-});
+await bob.page.waitForFunction(() => document.querySelector("textarea.body")?.value === "Step one: gears.");
+await bob.page.locator(".status", { hasText: "View only" }).waitFor();
+assert.equal(await bobBody.getAttribute("readonly"), "", "viewers can't type");
+await bob.page.locator("[data-ref=meta]", { hasText: "you can view" }).waitFor();
+await ada.page.getByLabel("Note", { exact: true }).press("End");
+await ada.page.keyboard.type(" Gear ratio 3:1.");
+await bob.page.waitForFunction(() => document.querySelector("textarea.body").value.includes("Gear ratio 3:1."));
+console.log("✓ share by @username as Can view: read-only editor that updates live; emails hidden");
+
+// ---- the owner switches Bob to Can edit: his open editor unlocks ----
+await ada.page.getByRole("button", { name: "Share" }).click();
+await bobRow.getByRole("combobox").selectOption("editor");
+await bob.page.locator(".status", { hasText: "Saved" }).waitFor();
+assert.equal(await bobBody.getAttribute("readonly"), null, "editable without reloading");
+await ada.page.keyboard.press("Escape");
 await bobBody.click();
 await bob.page.keyboard.press("End");
 await bob.page.keyboard.type(" Step two: steam.");
 await ada.page.waitForFunction(() => document.querySelector("textarea.body").value.includes("Step two: steam."));
 await ada.page.locator(".presence .avatar").first().waitFor(); // Ada sees Bob is here
-console.log("✓ live co-editing in two browsers, presence avatars");
+console.log("✓ live co-editing once promoted to Can edit, presence avatars");
 
-// ---- verify email from the sidebar prompt; change email in the dialog ----
-const bar = (u) => u.page.locator(".verify-bar");
-assert.match(await bar(bob).textContent(), new RegExp(bob.email.replace(/\./g, "\\.")), "unverified users are prompted");
-const verifyText = await latestEmailText(bob.email, /Verify your email/);
-const verifyLink = verifyText.match(/(http\S+#\/verify\?token=\S+)/)[1].replace(/^http:\/\/localhost:8080/, BASE);
-await bob.page.goto(verifyLink);
-await bob.page.locator(".notice", { hasText: "your email is verified" }).waitFor();
-await bob.page.getByRole("link", { name: "Continue to Shared Notes" }).click();
-await bob.page.locator(".sidebar").waitFor();
-assert.equal(await bar(bob).isVisible(), false, "prompt gone once verified");
-
+// ---- change email: confirmed from the new inbox ----
 const adaNewEmail = `ada-new-${run}@example.com`;
 await ada.page.getByRole("button", { name: "Change email" }).click();
 await ada.page.getByLabel("New email").fill(adaNewEmail);
 await ada.page.getByLabel("Current password").fill(ada.password);
-await ada.page.getByRole("button", { name: "Save and send link" }).click();
-await bar(ada).locator(".verify-msg", { hasText: `We sent a verification link to ${adaNewEmail}` }).waitFor();
-assert.equal(await bar(ada).locator("strong").textContent(), adaNewEmail);
-await latestEmailText(adaNewEmail, /Verify your email/);
-console.log("✓ verify email via emailed link; change email re-sends verification");
+await ada.page.getByRole("button", { name: "Send confirmation link" }).click();
+await ada.page.locator("dialog .notice", { hasText: `until then ${ada.email} stays in use` }).waitFor();
+await ada.page.keyboard.press("Escape");
+await openEmailLink(ada, adaNewEmail, /Confirm your new email/);
+await ada.page.locator(".notice", { hasText: `Your email is now ${adaNewEmail}` }).waitFor();
+await ada.page.getByRole("link", { name: "Continue to Shared Notes" }).click();
+await ada.page.locator(".sidebar").waitFor(); // still signed in
+console.log("✓ change email: link to the new address, email changes when it's opened");
 
 // ---- forgot / reset password ----
 await bob.page.getByRole("button", { name: "Sign out" }).click();
@@ -135,11 +168,17 @@ console.log("✓ admin link hidden for standard users");
 const adm = await newUser("admin");
 const creds = { username: "admin-e2e", password: "password123" };
 let res = await adm.page.request.post(`${BASE}/api/auth/register`, { data: { ...creds, email: "admin-e2e@example.com", name: "Admin" } });
-if (res.status() === 201) { // fresh database: admin rights come with verifying the email
-  const t = (await latestEmailText("admin-e2e@example.com", /Verify your email/)).match(/#\/verify\?token=(\S+)/)[1];
+const activateAdmin = async () => { // admin rights come with activating the ADMIN_EMAILS address
+  const t = (await latestEmailText("admin-e2e@example.com", /Activate your/)).match(/#\/verify\?token=(\S+)/)[1];
   assert.ok((await adm.page.request.post(`${BASE}/api/auth/verify-email`, { data: { token: decodeURIComponent(t) } })).ok());
+};
+if (res.status() === 201) await activateAdmin();
+res = await adm.page.request.post(`${BASE}/api/auth/login`, { data: creds });
+if (res.status() === 403) { // an account from before activation existed
+  await adm.page.request.post(`${BASE}/api/auth/activation`, { data: creds });
+  await activateAdmin();
+  res = await adm.page.request.post(`${BASE}/api/auth/login`, { data: creds });
 }
-if (res.status() === 409) res = await adm.page.request.post(`${BASE}/api/auth/login`, { data: creds });
 assert.ok(res.ok(), `admin sign-in: ${res.status()}`);
 await adm.page.goto(`${BASE}/#/`);
 await adm.page.locator(".admin-link").click();

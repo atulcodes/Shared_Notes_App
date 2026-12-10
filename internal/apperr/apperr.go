@@ -16,15 +16,21 @@ const (
 	TooManyRequests                 // retry later (429)
 )
 
-// Error is an error whose message is safe to show to users.
+// Error is an error whose message is safe to show to users. Code, when
+// set, is a stable machine-readable name clients can act on (for example
+// "not_activated").
 type Error struct {
 	Kind Kind
 	Msg  string
+	Code string
 }
 
 func (e *Error) Error() string { return e.Msg }
 
 func New(k Kind, msg string) *Error { return &Error{Kind: k, Msg: msg} }
+
+// WithCode is New with a machine-readable code.
+func WithCode(k Kind, code, msg string) *Error { return &Error{Kind: k, Msg: msg, Code: code} }
 
 // As returns the *Error in err's chain, if any.
 func As(err error) (*Error, bool) {

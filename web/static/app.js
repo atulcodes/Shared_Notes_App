@@ -1,4 +1,5 @@
 // Entry point: routes hash URLs to views. Each view lives in /views.
+import "/log.js"; // first: reports uncaught errors
 import * as api from "/api.js";
 import { closeOpenNote } from "/live.js";
 import { currentHash, onNavigate } from "/router.js";

@@ -11,10 +11,10 @@ import { saveStatus } from "/views/save-status.js";
 import { openShare } from "/views/share.js";
 import { showInMain } from "/views/shell.js";
 
-function describeAccess(meta) {
+function describeAccess(meta, canEdit) {
   if (meta.role === "owner") return "You own this note";
   if (meta.role === "admin") return `Owned by ${meta.ownerName} · you have access as an admin`;
-  return `Shared by ${meta.ownerName}`;
+  return `Shared by ${meta.ownerName} · ${canEdit ? "you can edit" : "you can view"}`;
 }
 
 export async function openNote(id) {
@@ -36,7 +36,13 @@ export async function openNote(id) {
   }
   if (location.hash !== `#/n/${id}`) return; // navigated away meanwhile
 
-  r.meta.textContent = describeAccess(meta);
+  r.meta.textContent = describeAccess(meta, meta.canEdit);
+  // Viewers can read, select and copy, but not type.
+  const applyAccess = (canEdit) => {
+    r.title.readOnly = r.body.readOnly = !canEdit;
+    r.meta.textContent = describeAccess(meta, canEdit);
+  };
+  applyAccess(meta.canEdit);
   r.del.hidden = !(meta.role === "owner" || can(PERM.ALL_NOTES));
   r.back.addEventListener("click", () => navigate("#/"));
   r.share.addEventListener("click", () => openShare(meta));
@@ -55,6 +61,8 @@ export async function openNote(id) {
   });
 
   const session = new NoteSession(id, {
+    canEdit: meta.canEdit,
+    onAccess: applyAccess,
     onStatus: setStatus,
     onPresence: (users) => {
       const others = users.filter((u) => u.id !== state.me.id);
@@ -63,7 +71,7 @@ export async function openNote(id) {
     },
     onSynced: () => {
       r.title.disabled = r.body.disabled = false;
-      if (!session.title.length && !session.body.length) r.title.focus();
+      if (session.canEdit && !session.title.length && !session.body.length) r.title.focus();
     },
     onFatal: (reason) => {
       r.title.disabled = r.body.disabled = true;

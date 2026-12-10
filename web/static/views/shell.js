@@ -2,7 +2,7 @@
 import { app, avatar, render } from "/dom.js";
 import { closeOpenNote } from "/live.js";
 import { PERM, can, state } from "/state.js";
-import { showVerifyBar } from "/views/email.js";
+import { openChangeEmail } from "/views/email.js";
 import { createNote, loadNotes, renderList } from "/views/list.js";
 import { signOut } from "/views/session.js";
 
@@ -11,7 +11,7 @@ export function showShell() {
   state.shell = r;
   r.meName.textContent = state.me.name;
   r.adminLink.hidden = !can(PERM.MANAGE_USERS);
-  showVerifyBar(r);
+  r.changeEmail.addEventListener("click", openChangeEmail);
   r.meAvatar.replaceWith(avatar(state.me.name, state.me.id));
   r.newNote.addEventListener("click", createNote);
   r.search.addEventListener("input", () => {

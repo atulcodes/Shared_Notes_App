@@ -33,10 +33,10 @@ type AdminUser struct {
 func (s *Store) ListUsers(ctx context.Context, query string) ([]AdminUser, error) {
 	rows, err := s.pool.Query(ctx, `
 		SELECT `+userCols+`, u.created_at,
-		       count(*) FILTER (WHERE a.role = 'owner'), count(*) FILTER (WHERE a.role = 'editor')
-		FROM users u LEFT JOIN note_access a ON a.user_id = u.id
+		       (SELECT count(*) FROM notes n WHERE n.owner_id = u.id),
+		       (SELECT count(*) FROM note_access a WHERE a.user_id = u.id)
+		FROM users u
 		WHERE $1 = '' OR u.username ILIKE '%' || $1 || '%' OR u.email ILIKE '%' || $1 || '%' OR u.name ILIKE '%' || $1 || '%'
-		GROUP BY u.id
 		ORDER BY u.created_at DESC
 		LIMIT 500`, query)
 	if err != nil {
@@ -98,14 +98,14 @@ type AdminNote struct {
 	OwnerName  string    `json:"ownerName"`
 	OwnerUser  string    `json:"ownerUsername"`
 	OwnerEmail string    `json:"ownerEmail"`
-	Editors    int       `json:"editors"`
+	Editors    int       `json:"editors"` // people it is shared with (editors and viewers)
 	UpdatedAt  time.Time `json:"updatedAt"`
 }
 
 func (s *Store) ListAllNotes(ctx context.Context, query string) ([]AdminNote, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT n.id::text, n.title, left(n.content, 120), n.owner_id, o.name, o.username, o.email, n.updated_at,
-		       (SELECT count(*) FROM note_access x WHERE x.note_id = n.id AND x.role = 'editor')
+		SELECT n.id::text, n.title, n.preview, n.owner_id, `+displayName("o")+`, o.username, o.email, n.updated_at,
+		       (SELECT count(*) FROM note_access x WHERE x.note_id = n.id)
 		FROM notes n JOIN users o ON o.id = n.owner_id
 		WHERE $1 = '' OR n.title ILIKE '%' || $1 || '%' OR o.username ILIKE '%' || $1 || '%' OR o.email ILIKE '%' || $1 || '%' OR o.name ILIKE '%' || $1 || '%'
 		ORDER BY n.updated_at DESC

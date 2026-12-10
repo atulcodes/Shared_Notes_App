@@ -30,13 +30,27 @@ async function call(method, path, cookie, body) {
   return { status: res.status, body: text ? JSON.parse(text) : null, cookie: (res.headers.get("set-cookie") || "").split(";")[0] };
 }
 
-async function register(i) {
-  const r = await call("POST", "/api/auth/register", null, {
-    username: `u${i}_${run}`, email: `u${i}-${run}@example.com`, name: `User ${i}`, password: "password123",
-  });
+const login = (username, password = "password123") => call("POST", "/api/auth/login", null, { username, password });
+
+// signUp registers an account, which stays inactive (no session) until
+// the emailed link is opened.
+async function signUp(username, email, name) {
+  const r = await call("POST", "/api/auth/register", null, { username, email, name, password: "password123" });
   assert.equal(r.status, 201, JSON.stringify(r.body));
+  assert.equal(r.cookie, "", "registering doesn't sign in");
+  assert.match(r.body.message, /activation link/);
+  return { username, email };
+}
+
+// activate opens the activation link and signs in.
+async function activate(u) {
+  assert.equal((await verify(u)).status, 200);
+  const r = await login(u.username);
+  assert.equal(r.status, 200, JSON.stringify(r.body));
   return { ...r.body, cookie: r.cookie };
 }
+
+const register = async (i) => activate(await signUp(`u${i}_${run}`, `u${i}-${run}@example.com`, `User ${i}`));
 
 // mailsTo returns the texts of emails to `to` whose subject matches, newest
 // first, waiting until there are at least `min`.
@@ -53,11 +67,11 @@ async function mailsTo(to, subjectRe, min = 1) {
   throw new Error(`no "${subjectRe}" email for ${to}`);
 }
 
-// verifyToken returns the token from the newest verification email sent to
-// `email` for `username`.
-async function verifyToken(email, username) {
+// verifyToken returns the token from the newest activation (or, with
+// subjectRe, email-change) email sent to `email` for `username`.
+async function verifyToken(email, username, subjectRe = /Activate your/) {
   for (let i = 0; i < 50; i++) {
-    const text = (await mailsTo(email, /Verify your email/)).find((t) => t.includes(`"${username}"`));
+    const text = (await mailsTo(email, subjectRe)).find((t) => t.includes(`"${username}"`));
     if (text) return decodeURIComponent(text.match(/#\/verify\?token=(\S+)/)[1]);
     await sleep(100);
   }
@@ -66,10 +80,12 @@ async function verifyToken(email, username) {
 
 const verify = async (u) => call("POST", "/api/auth/verify-email", null, { token: await verifyToken(u.email, u.username) });
 
-function open(noteId, u) {
+function open(noteId, u, canEdit = true) {
   cookieForNextSocket = u.cookie;
-  const ev = { status: "", fatal: null, synced: false, presence: [] };
+  const ev = { status: "", fatal: null, synced: false, presence: [], access: [] };
   const s = new NoteSession(noteId, {
+    canEdit,
+    onAccess: (c) => ev.access.push(c),
     onStatus: (x) => (ev.status = x),
     onPresence: (p) => (ev.presence = p),
     onSynced: () => (ev.synced = true),
@@ -84,29 +100,47 @@ async function until(pred, what, ms = 15000) {
   throw new Error(`timeout waiting for ${what}`);
 }
 
+// ---- activation ----
+const pending = await signUp(`pend_${run}`, `pend-${run}@example.com`);
+const notYet = await login(pending.username);
+assert.deepEqual([notYet.status, notYet.body.code, notYet.cookie], [403, "not_activated", ""], "can't sign in before activating");
+assert.equal((await login(pending.username, "wrong-pass")).status, 401, "a wrong password never reveals activation state");
+assert.equal((await call("POST", "/api/auth/activation", null, { username: pending.username, password: "wrong-pass" })).status, 401, "resend needs the password");
+assert.equal((await call("POST", "/api/auth/activation", null, { username: pending.username, password: "password123" })).status, 429, "resend cooldown");
+assert.equal((await call("POST", "/api/auth/register", null, { username: "nomail", password: "password123" })).status, 400, "email is required");
+const activated = await activate(pending);
+assert.equal(activated.emailVerified, true);
+assert.equal(activated.name, pending.username, "no display name: the username is shown");
+assert.equal((await call("POST", "/api/auth/activation", null, { username: pending.username, password: "password123" })).status, 409, "already active");
+console.log("✓ activation: no sign-in until the emailed link is opened; resend needs the password");
+
 // ---- auth & sharing ----
 const users = [];
-for (let i = 0; i < 12; i++) users.push(await register(i)); // sequential: auth endpoints are rate limited per IP
+for (let i = 0; i < 13; i++) users.push(await register(i)); // sequential: auth endpoints are rate limited per IP
 const [owner] = users;
 assert.equal(owner.username, `u0_${run}`);
-assert.equal((await call("POST", "/api/auth/login", null, { username: owner.username, password: "nope-nope" })).status, 401);
-assert.equal((await call("POST", "/api/auth/login", null, { username: owner.email, password: "password123" })).status, 401, "email is not a login");
-assert.equal((await call("POST", "/api/auth/login", null, { username: owner.username.toUpperCase(), password: "password123" })).status, 200, "usernames are case-insensitive");
+assert.equal((await login(owner.username, "nope-nope")).status, 401);
+assert.equal((await login(owner.email)).status, 401, "email is not a login");
+assert.equal((await login(owner.username.toUpperCase())).status, 200, "usernames are case-insensitive");
 const dupUser = await call("POST", "/api/auth/register", null, { username: owner.username, email: `other-${run}@example.com`, password: "password123" });
 assert.equal(dupUser.status, 409);
 assert.match(dupUser.body.error, /username/);
-assert.equal(owner.emailVerified, false, "emails start unverified");
 assert.equal((await call("POST", "/api/auth/register", null, { username: "x", email: `x-${run}@example.com`, password: "password123" })).status, 400, "username format");
 
 const { body: { id: noteId } } = await call("POST", "/api/notes", owner.cookie, {});
 const outsider = users[11];
 assert.equal((await call("GET", `/api/notes/${noteId}`, outsider.cookie)).status, 404, "unshared user must not see note");
 for (const u of users.slice(1, 11)) {
-  assert.equal((await call("POST", `/api/notes/${noteId}/collaborators`, owner.cookie, { username: u.username })).status, 201);
+  assert.equal((await call("POST", `/api/notes/${noteId}/collaborators`, owner.cookie, { username: u.username, role: "editor" })).status, 201);
 }
 assert.equal((await call("POST", `/api/notes/${noteId}/collaborators`, users[1].cookie, { username: outsider.username })).status, 403, "editors cannot share");
+const stranger = await signUp(`strange_${run}`, `strange-${run}@example.com`);
+assert.equal((await call("POST", `/api/notes/${noteId}/collaborators`, owner.cookie, { username: stranger.username })).status, 404, "can't share with an account that isn't activated");
+assert.equal((await call("POST", `/api/notes/${noteId}/collaborators`, owner.cookie, { username: outsider.email })).status, 404, "sharing is by username, not email");
+assert.equal((await call("POST", `/api/notes/${noteId}/collaborators`, owner.cookie, { username: outsider.username, role: "owner" })).status, 400, "role must be viewer or editor");
 const people = (await call("GET", `/api/notes/${noteId}/collaborators`, users[1].cookie)).body;
 assert.ok(people.every((p) => p.username && !("email" in p)), "collaborators never see each other's email");
+assert.deepEqual([people[0].role, people.length], ["owner", 11], "owner listed first, once");
 console.log("✓ register/login/share/authorization");
 
 // ---- 10 concurrent editors ----
@@ -169,18 +203,55 @@ const list = (await call("GET", "/api/notes", users[3].cookie)).body;
 const entry = list.find((n) => n.id === noteId);
 assert.equal(entry.title, "Team plan");
 assert.equal(entry.role, "editor");
+assert.ok(entry.preview.length > 0 && entry.preview.length <= 200, "only a short preview is stored");
 console.log("✓ state persisted, title/preview projected to note list");
+
+// ---- view-only sharing ----
+const viewerUser = users[12];
+assert.equal((await call("POST", `/api/notes/${noteId}/collaborators`, owner.cookie, { username: viewerUser.username, role: "viewer" })).status, 201);
+const asViewer = await call("GET", `/api/notes/${noteId}`, viewerUser.cookie);
+assert.deepEqual([asViewer.body.role, asViewer.body.canEdit], ["viewer", false]);
+assert.equal((await call("POST", `/api/notes/${noteId}/collaborators`, viewerUser.cookie, { username: outsider.username })).status, 403, "viewers cannot share");
+const watcher = open(noteId, viewerUser, false);
+const writer = open(noteId, users[1]);
+await until(() => watcher.ev.synced && writer.ev.synced, "viewer and editor sync");
+assert.equal(watcher.ev.status, "View only");
+writer.s.body.insert(0, "LIVE ");
+await until(() => watcher.s.body.toString().startsWith("LIVE "), "viewer sees edits live");
+
+// Promote to editor while connected: the open editor unlocks in place.
+assert.equal((await call("PATCH", `/api/notes/${noteId}/collaborators/${viewerUser.id}`, owner.cookie, { role: "editor" })).body.role, "editor");
+await until(() => watcher.s.canEdit, "access change to arrive");
+watcher.s.body.insert(0, "V ");
+await until(() => writer.s.body.toString().startsWith("V "), "promoted viewer's edit reaches others");
+assert.equal((await call("PATCH", `/api/notes/${noteId}/collaborators/${viewerUser.id}`, users[1].cookie, { role: "viewer" })).status, 403, "only the owner changes access");
+assert.equal((await call("PATCH", `/api/notes/${noteId}/collaborators/${viewerUser.id}`, owner.cookie, { role: "viewer" })).status, 200);
+await until(() => !watcher.s.canEdit && watcher.ev.status === "View only", "demotion to arrive");
+assert.deepEqual(watcher.ev.access, [true, false]);
+
+// A tampered client that sends an edit anyway is refused and disconnected.
+const before = writer.s.body.toString();
+watcher.s.ws.send(new Uint8Array([2, 0, 0])); // an update frame
+await until(() => watcher.ev.fatal, "forged edit to be refused");
+assert.match(watcher.ev.fatal, /view this note but not edit/);
+await sleep(300);
+assert.equal(writer.s.body.toString(), before, "nothing changed");
+writer.s.close();
+console.log("✓ view-only sharing: live view, promote/demote in place, forged edits refused");
 
 // ---- admin ----
 // The server must run with ADMIN_EMAILS=admin-e2e@example.com (see run.sh).
 const ADMIN_EMAIL = "admin-e2e@example.com";
 let adm = await call("POST", "/api/auth/register", null, { username: "admin-e2e", email: ADMIN_EMAIL, name: "Admin", password: "password123" });
 if (adm.status === 201) {
-  assert.equal(adm.body.userType, "std", "an unverified ADMIN_EMAILS address grants nothing");
-  assert.equal((await verify(adm.body)).status, 200);
-  adm = await call("POST", "/api/auth/login", null, { username: "admin-e2e", password: "password123" });
-} else {
-  adm = await call("POST", "/api/auth/login", null, { username: "admin-e2e", password: "password123" });
+  assert.equal((await login("admin-e2e")).status, 403, "an unverified ADMIN_EMAILS address grants nothing");
+  assert.equal((await verify({ username: "admin-e2e", email: ADMIN_EMAIL })).status, 200);
+}
+adm = await login("admin-e2e");
+if (adm.body.code === "not_activated") { // an account from before activation existed
+  assert.equal((await call("POST", "/api/auth/activation", null, { username: "admin-e2e", password: "password123" })).status, 202);
+  assert.equal((await verify({ username: "admin-e2e", email: ADMIN_EMAIL })).status, 200);
+  adm = await login("admin-e2e");
 }
 assert.equal(adm.body.userType, "admin", "verified ADMIN_EMAILS user must be an admin");
 assert.deepEqual([...adm.body.permissions].sort(), ["notes:all", "users:manage"]);
@@ -227,43 +298,42 @@ assert.equal((await call("GET", "/api/me", users[4].cookie)).status, 401, "delet
 assert.equal((await call("GET", `/api/notes/${otherNote}`, admin.cookie)).status, 404, "deleted user's notes are gone");
 console.log("✓ admin: open/edit/share any note, list, promote/demote, guards, delete user");
 
-// ---- email verification: nobody can squat an email ----
+// ---- nobody can squat an email ----
 const victimEmail = `victim-${run}@example.com`;
-const signUp = async (username, email) => {
-  const r = await call("POST", "/api/auth/register", null, { username, email, password: "password123" });
-  assert.equal(r.status, 201, JSON.stringify(r.body));
-  return { ...r.body, cookie: r.cookie };
-};
 const squatter = await signUp(`squat_${run}`, victimEmail);
 const emailOwner = await signUp(`victim_${run}`, victimEmail); // an unverified claim doesn't block the owner
 assert.equal((await call("POST", "/api/auth/forgot", null, { email: victimEmail })).status, 202);
 await sleep(500);
-assert.equal((await mailsTo(victimEmail, /Verify your email/, 2)).length, 2, "both sign-ups emailed the inbox owner");
-assert.ok(!(await mailsTo(victimEmail, /./)).some((t) => /reset/i.test(t) && /Your username is/.test(t)), "no reset email for an unverified email");
+assert.equal((await mailsTo(victimEmail, /Activate your/, 2)).length, 2, "both sign-ups emailed the inbox owner");
+assert.ok(!(await mailsTo(victimEmail, /./)).some((t) => /Your username is/.test(t)), "no reset email for an unverified email");
 const squatterToken = await verifyToken(victimEmail, squatter.username); // only the inbox owner could read this
-const verified = await verify(emailOwner);
-assert.equal(verified.status, 200, JSON.stringify(verified.body));
-assert.equal((await call("GET", "/api/me", emailOwner.cookie)).body.emailVerified, true);
+const victimSession = await activate(emailOwner);
 const late = await call("POST", "/api/auth/verify-email", null, { token: squatterToken });
 assert.equal(late.status, 409, "a second account can't verify the same email");
+assert.equal((await login(squatter.username)).status, 403, "so the squatter's account never activates");
 assert.equal((await call("POST", "/api/auth/verify-email", null, { token: squatterToken.slice(1) })).status, 400, "bad token");
-assert.equal((await call("POST", "/api/me/email/verification", emailOwner.cookie, {})).status, 409, "already verified");
-assert.equal((await call("POST", "/api/me/email/verification", squatter.cookie, {})).status, 429, "resend cooldown");
 await call("POST", "/api/auth/forgot", null, { email: victimEmail });
 const [resetMail] = await mailsTo(victimEmail, /Reset your/);
-assert.match(resetMail, new RegExp(`Your username is: ${emailOwner.username}`), "reset goes to the verified account only");
-assert.equal((await call("PUT", "/api/me/email", squatter.cookie, { email: ADMIN_EMAIL, password: "wrong-pass" })).status, 400, "changing email needs the password");
-const claimed = await call("PUT", "/api/me/email", squatter.cookie, { email: ADMIN_EMAIL, password: "password123" });
-assert.equal(claimed.status, 200);
-assert.deepEqual([claimed.body.emailVerified, claimed.body.userType, claimed.body.permissions], [false, "std", []], "claiming the admin email grants nothing");
-const fixed = await call("PUT", "/api/me/email", squatter.cookie, { email: `squat-${run}@example.com`, password: "password123" });
-assert.equal(fixed.body.email, `squat-${run}@example.com`, "typo fix");
-assert.equal((await verify(fixed.body)).status, 200, "the new address verifies");
-console.log("✓ email verification: squatting blocked, reset and admin only via verified email, resend cooldown, change email");
+assert.match(resetMail, new RegExp(`Your username is: ${emailOwner.username}`), "reset goes to the activated account only");
+console.log("✓ squatting blocked: reset only via the activated account's email");
+
+// ---- change email: the old one stays until the new one is confirmed ----
+const changeTo = (email, password = "password123") => call("PUT", "/api/me/email", victimSession.cookie, { email, password });
+assert.equal((await changeTo(`new-${run}@example.com`, "wrong-pass")).status, 400, "changing email needs the password");
+assert.equal((await changeTo(victimEmail)).status, 400, "same email");
+const newEmail = `new-${run}@example.com`;
+assert.equal((await changeTo(newEmail)).status, 202);
+let me = (await call("GET", "/api/me", victimSession.cookie)).body;
+assert.equal(me.email, victimEmail, "nothing changes until the link is opened");
+assert.equal((await changeTo(ADMIN_EMAIL)).status, 429, "per-account cooldown between emails");
+const changed = await call("POST", "/api/auth/verify-email", null, { token: await verifyToken(newEmail, emailOwner.username, /Confirm your new email/) });
+assert.deepEqual([changed.status, changed.body.activated], [200, false]);
+me = (await call("GET", "/api/me", victimSession.cookie)).body;
+assert.deepEqual([me.email, me.emailVerified, me.userType], [newEmail, true, "std"], "email changed once confirmed");
+console.log("✓ change email: confirmed from the new inbox, old email kept until then, cooldown");
 
 // ---- forgot / reset password ----
 const forgetful = users[6];
-assert.equal((await verify(forgetful)).status, 200);
 const forgotRes = await call("POST", "/api/auth/forgot", null, { email: forgetful.email });
 assert.equal(forgotRes.status, 202);
 const unknownRes = await call("POST", "/api/auth/forgot", null, { email: `nobody-${run}@example.com` });

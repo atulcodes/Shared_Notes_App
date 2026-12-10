@@ -3,7 +3,9 @@
 //
 //	go run ./test/load -base http://localhost:8080 -notes 20 -editors 10 -dur 30s
 //
-// The server must run with AUTH_RATE_PER_MIN high enough for the registrations.
+// The server must run with AUTH_RATE_PER_MIN high enough for the registrations,
+// and send mail to Mailpit (as docker-compose does): accounts are activated
+// through the emailed link, read from Mailpit's API.
 package main
 
 import (
@@ -15,6 +17,8 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"net/url"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -26,6 +30,7 @@ import (
 
 func main() {
 	base := flag.String("base", "http://localhost:8080", "server URL")
+	mailpit := flag.String("mailpit", "http://localhost:8025", "Mailpit URL (activation emails)")
 	notes := flag.Int("notes", 20, "number of notes")
 	editors := flag.Int("editors", 10, "editors per note")
 	every := flag.Duration("every", 200*time.Millisecond, "update interval per editor")
@@ -33,13 +38,22 @@ func main() {
 	flag.Parse()
 
 	run := time.Now().UnixNano()
-	register := func(i int) string {
-		body, _ := json.Marshal(map[string]string{"username": fmt.Sprintf("load%d_%d", i, run%1e9), "email": fmt.Sprintf("load%d-%d@example.com", i, run), "name": fmt.Sprintf("Load %d", i), "password": "password123"})
-		res, err := http.Post(*base+"/api/auth/register", "application/json", bytes.NewReader(body))
-		if err != nil || res.StatusCode != 201 {
-			log.Fatalf("register: %v %v", err, res.Status)
+	postJSON := func(path string, v any, want int) *http.Response {
+		body, _ := json.Marshal(v)
+		res, err := http.Post(*base+path, "application/json", bytes.NewReader(body))
+		if err != nil || res.StatusCode != want {
+			log.Fatalf("%s: %v %v", path, err, res.Status)
 		}
 		res.Body.Close()
+		return res
+	}
+	// register creates an account, activates it from the emailed link and
+	// signs in, returning the session cookie.
+	register := func(i int) string {
+		username, email := fmt.Sprintf("load%d_%d", i, run%1e9), fmt.Sprintf("load%d-%d@example.com", i, run)
+		postJSON("/api/auth/register", map[string]string{"username": username, "email": email, "name": fmt.Sprintf("Load %d", i), "password": "password123"}, 201)
+		postJSON("/api/auth/verify-email", map[string]string{"token": activationToken(*mailpit, email)}, 200)
+		res := postJSON("/api/auth/login", map[string]string{"username": username, "password": "password123"}, 200)
 		return strings.Split(res.Header.Get("Set-Cookie"), ";")[0]
 	}
 	post := func(cookie, path string, v any) map[string]any {
@@ -141,4 +155,34 @@ func main() {
 	fmt.Printf("editors=%d updates_sent=%d (%.0f/s) frames_received=%d acks=%d errors=%d\n",
 		len(all), sent.Load(), float64(sent.Load())/dur.Seconds(), recv.Load(), len(lat), errs.Load())
 	fmt.Printf("ack latency p50=%v p95=%v p99=%v max=%v\n", pct(.5), pct(.95), pct(.99), pct(1))
+}
+
+var tokenRe = regexp.MustCompile(`#/verify\?token=(\S+)`)
+
+// activationToken waits for the activation email to `to` in Mailpit and
+// returns its token.
+func activationToken(mailpit, to string) string {
+	for i := 0; i < 100; i++ {
+		var found struct{ Messages []struct{ ID string } }
+		if res, err := http.Get(mailpit + "/api/v1/search?query=" + url.QueryEscape(`to:"`+to+`"`)); err == nil {
+			json.NewDecoder(res.Body).Decode(&found)
+			res.Body.Close()
+		}
+		if len(found.Messages) > 0 {
+			var msg struct{ Text string }
+			res, err := http.Get(mailpit + "/api/v1/message/" + found.Messages[0].ID)
+			if err != nil {
+				log.Fatalf("mailpit: %v", err)
+			}
+			json.NewDecoder(res.Body).Decode(&msg)
+			res.Body.Close()
+			if m := tokenRe.FindStringSubmatch(msg.Text); m != nil {
+				tok, _ := url.QueryUnescape(m[1])
+				return tok
+			}
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	log.Fatalf("no activation email for %s", to)
+	return ""
 }

@@ -21,13 +21,15 @@ import (
 type Accounts interface {
 	Register(ctx context.Context, in auth.Registration) (store.User, error)
 	Authenticate(ctx context.Context, username, password string) (store.User, error)
-	ChangeEmail(ctx context.Context, u store.User, email, password string) (store.User, error)
+	CheckCredentials(ctx context.Context, username, password string) (store.User, error)
+	ChangeEmail(ctx context.Context, u store.User, email, password string) (string, error)
 }
 
-// EmailVerification proves users own their email.
+// EmailVerification activates accounts and confirms email changes.
 type EmailVerification interface {
-	Send(ctx context.Context, u store.User) error
-	Verify(ctx context.Context, token string) (store.User, error)
+	SendActivation(ctx context.Context, u store.User) error
+	SendEmailChange(ctx context.Context, u store.User, newEmail string) error
+	Verify(ctx context.Context, token string) (store.Verified, error)
 }
 
 // Sessions manages the session cookie.
@@ -50,7 +52,8 @@ type Notes interface {
 	Open(ctx context.Context, u store.User, noteID string) (store.NoteMeta, error)
 	Delete(ctx context.Context, u store.User, noteID string) error
 	Collaborators(ctx context.Context, u store.User, noteID string) ([]store.Collaborator, error)
-	Share(ctx context.Context, u store.User, noteID, username string) (store.Collaborator, error)
+	Share(ctx context.Context, u store.User, noteID, username, role string) (store.Collaborator, error)
+	SetRole(ctx context.Context, u store.User, noteID string, target int64, role string) (store.Collaborator, error)
 	Unshare(ctx context.Context, u store.User, noteID string, target int64) error
 }
 
@@ -112,9 +115,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/auth/forgot", s.limited(s.forgotPassword))
 	mux.HandleFunc("POST /api/auth/reset", s.limited(s.resetPassword))
 	mux.HandleFunc("POST /api/auth/verify-email", s.limited(s.verifyEmail))
+	mux.HandleFunc("POST /api/auth/activation", s.limited(s.resendActivation))
 	mux.Handle("GET /api/me", s.requireUser(s.me))
 	mux.Handle("PUT /api/me/email", s.requireUser(s.changeEmail))
-	mux.Handle("POST /api/me/email/verification", s.requireUser(s.resendVerification))
 
 	mux.Handle("GET /api/notes", s.requireUser(s.listNotes))
 	mux.Handle("POST /api/notes", s.requireUser(s.createNote))
@@ -122,6 +125,7 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("DELETE /api/notes/{id}", s.requireUser(s.deleteNote))
 	mux.Handle("GET /api/notes/{id}/collaborators", s.requireUser(s.listCollaborators))
 	mux.Handle("POST /api/notes/{id}/collaborators", s.requireUser(s.addCollaborator))
+	mux.Handle("PATCH /api/notes/{id}/collaborators/{userID}", s.requireUser(s.updateCollaborator))
 	mux.Handle("DELETE /api/notes/{id}/collaborators/{userID}", s.requireUser(s.removeCollaborator))
 	mux.Handle("GET /api/notes/{id}/ws", s.requireUser(s.collabSocket))
 
@@ -142,15 +146,16 @@ func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "openNotes": s.Live.ActiveHubs()})
 }
 
-// background runs fn after the response is written (for example sending
-// email), so SMTP latency and failures don't affect the request. Failures
-// are logged.
-func (s *Server) background(what string, fn func(ctx context.Context) error) {
+// background runs fn without delaying the response (for example sending
+// email), so SMTP latency and failures don't affect the request. It keeps
+// the request's log attributes (request_id); failures are logged as errors.
+func (s *Server) background(r *http.Request, what string, fn func(ctx context.Context) error) {
+	parent := context.WithoutCancel(r.Context())
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		ctx, cancel := context.WithTimeout(parent, 30*time.Second)
 		defer cancel()
 		if err := fn(ctx); err != nil {
-			s.Log.Error(what, "err", err)
+			s.Log.ErrorContext(ctx, what+" failed", "err", err)
 		}
 	}()
 }

@@ -1,5 +1,8 @@
-// Signed-out screens: sign in, register, forgot password, reset password.
-// Each mode is data: add a screen by adding an entry to AUTH_MODES.
+// Signed-out screens: sign in, register, activate (verify), forgot and
+// reset password. Each mode is data: add a screen by adding an entry to
+// AUTH_MODES. Optional hooks: done(res) shows a message instead of signing
+// in; oneShot hides the form after success; onError(err, r) handles
+// specific errors.
 import * as api from "/api.js";
 import { app, render, showMessage } from "/dom.js";
 import { navigate } from "/router.js";
@@ -13,6 +16,10 @@ export const AUTH_MODES = {
     fields: ["username", "password"], submit: "Sign in", forgot: true,
     switchText: "New here?", switchLabel: "Create an account", switchTo: "register",
     send: (f) => api.account.login(value(f, "username"), value(f, "password")),
+    // An account that isn't activated yet: offer a new activation link.
+    onError: (err, r) => {
+      r.resend.hidden = err.code !== "not_activated";
+    },
   },
   register: {
     heading: "Create your account", sub: "Write notes, share them, edit together.",
@@ -21,10 +28,12 @@ export const AUTH_MODES = {
     send: (f) => api.account.register({
       username: value(f, "username"), name: value(f, "name"), email: value(f, "email"), password: value(f, "password"),
     }),
+    done: (res) => res.message, // "check your inbox": no session until activated
+    oneShot: true,
   },
   forgot: {
     heading: "Forgot your password?",
-    sub: "Enter your account's verified email. We'll send a link to set a new password, and remind you of your username.",
+    sub: "Enter your account's email. We'll send a link to set a new password, and remind you of your username.",
     fields: ["email"], submit: "Send reset link",
     switchText: "Remembered it?", switchLabel: "Sign in", switchTo: "login",
     send: (f) => api.account.forgotPassword(value(f, "email")),
@@ -37,12 +46,12 @@ export const AUTH_MODES = {
     send: (f, token) => api.account.resetPassword(token, value(f, "password")),
   },
   verify: {
-    heading: "Verify your email", sub: "Confirming the link from your email…",
-    fields: [], submit: "Verify email", needsToken: true, autoSubmit: true,
+    heading: "Confirm your email", sub: "Checking the link from your email…",
+    fields: [], submit: "Confirm email", needsToken: true, autoSubmit: true, oneShot: true,
     switchText: "", switchLabel: "Continue to Shared Notes", switchTo: "",
     send: (f, token) => api.account.verifyEmail(token),
     done: (res) => {
-      state.me = null; // refetch: emailVerified (and maybe permissions) changed
+      state.me = null; // refetch: email (and maybe permissions) changed
       return res.message;
     },
   },
@@ -62,6 +71,20 @@ export function showAuth(mode, token = "") {
   r.switchLink.textContent = cfg.switchLabel;
   r.switchLink.href = `#/${cfg.switchTo}`;
 
+  r.resend.addEventListener("click", async () => {
+    r.resend.disabled = true;
+    showMessage(r.error);
+    try {
+      const res = await api.account.resendActivation(value(r.form, "username"), value(r.form, "password"));
+      r.resend.hidden = true;
+      showMessage(r.notice, res.message);
+    } catch (err) {
+      showMessage(r.error, err.message);
+    } finally {
+      r.resend.disabled = false;
+    }
+  });
+
   if (cfg.needsToken && !token) {
     showMessage(r.error, "This link is incomplete. Request a new one.");
     r.submit.disabled = true;
@@ -71,17 +94,22 @@ export function showAuth(mode, token = "") {
     e.preventDefault();
     showMessage(r.error);
     showMessage(r.notice);
+    r.resend.hidden = true;
     r.submit.disabled = true;
     try {
       const res = await cfg.send(r.form, token);
       if (cfg.done) {
         showMessage(r.notice, cfg.done(res));
-        if (cfg.autoSubmit) r.submit.hidden = true; // one-shot links
+        if (cfg.oneShot) {
+          r.submit.hidden = r.forgotLink.hidden = r.emailHint.hidden = true;
+          for (const f of cfg.fields) r[`${f}Row`].hidden = true;
+        }
         return;
       }
       state.me = res;
       navigate("#/");
     } catch (err) {
+      cfg.onError?.(err, r);
       showMessage(r.error, err.message);
     } finally {
       r.submit.disabled = false;

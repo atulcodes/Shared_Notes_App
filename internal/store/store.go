@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"sort"
 	"time"
 
@@ -60,7 +61,7 @@ func (s *Store) Ping(ctx context.Context) error { return s.pool.Ping(ctx) }
 
 // Migrate applies embedded *.sql migrations in lexical order, once each.
 // An advisory lock makes it safe when several instances start together.
-func (s *Store) Migrate(ctx context.Context) error {
+func (s *Store) Migrate(ctx context.Context, log *slog.Logger) error {
 	conn, err := s.pool.Acquire(ctx)
 	if err != nil {
 		return err
@@ -107,7 +108,9 @@ func (s *Store) Migrate(ctx context.Context) error {
 		if err := tx.Commit(ctx); err != nil {
 			return err
 		}
+		log.Info("migration applied", "name", name)
 	}
+	log.Debug("migrations up to date", "count", len(names))
 	return nil
 }
 

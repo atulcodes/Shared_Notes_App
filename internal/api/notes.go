@@ -51,16 +51,34 @@ func (s *Server) listCollaborators(w http.ResponseWriter, r *http.Request, u sto
 }
 
 func (s *Server) addCollaborator(w http.ResponseWriter, r *http.Request, u store.User) {
-	var body struct{ Username string }
+	var body struct{ Username, Role string }
 	if !decode(w, r, &body) {
 		return
 	}
-	c, err := s.Notes.Share(r.Context(), u, r.PathValue("id"), body.Username)
+	c, err := s.Notes.Share(r.Context(), u, r.PathValue("id"), body.Username, body.Role)
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusCreated, c)
+}
+
+// updateCollaborator changes a collaborator's role ("viewer" or "editor").
+func (s *Server) updateCollaborator(w http.ResponseWriter, r *http.Request, u store.User) {
+	target, ok := pathUserID(w, r)
+	if !ok {
+		return
+	}
+	var body struct{ Role string }
+	if !decode(w, r, &body) {
+		return
+	}
+	c, err := s.Notes.SetRole(r.Context(), u, r.PathValue("id"), target, body.Role)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, c)
 }
 
 func (s *Server) removeCollaborator(w http.ResponseWriter, r *http.Request, u store.User) {

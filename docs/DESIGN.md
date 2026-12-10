@@ -7,7 +7,7 @@
 | | |
 |---|---|
 | Status | v1 implemented |
-| Last updated | 2026-12-10 |
+| Last updated | 2026-12-10 (activation, view-only sharing, normalised schema, logging) |
 | Repo | https://github.com/atulcodes/Shared_Notes_App |
 
 ---
@@ -16,21 +16,23 @@
 
 | # | Requirement | How it is met |
 |---|---|---|
-| R1 | Users can register and sign in | **Username** + password (bcrypt), server-side sessions in an HttpOnly cookie. Email is private and used only for recovery (§6) |
+| R1 | Users can register and sign in | Registration takes a **username and an email** (both required). The account is **activated by a link sent to that email**; only then can it sign in, with **username** + password (bcrypt) and a server-side session in an HttpOnly cookie. Email is private and used only for activation and recovery (§6, §6.3) |
 | R2 | Users can create notes | `POST /api/notes`; a note is a collaborative document (title + body) |
-| R3 | Share a note with another user | Owner invites by email; invitee gets the `editor` role (§7) |
-| R4 | Anyone with access can modify the note | Owner and editors edit the same live document |
+| R3 | Share a note with another user | Owner shares **by username only** (never email), choosing **Can view** (`viewer`) or **Can edit** (`editor`, which includes viewing), and can change it later (§6, §7) |
+| R4 | People with edit access can modify the note | Owner and editors edit the same live document; viewers watch it update live but can't change it, enforced by the server (§5.2) |
 | R5 | Up to 10 users editing one note simultaneously | Real-time sync over WebSocket with a CRDT (Yjs), so concurrent edits merge without conflicts. Hard cap of 10 distinct users per note (configurable) (§5) |
 | R6 | Withstand 1K DAU | One small instance handles ~1,000 writes/s at p99 112 ms (load test, §8), far above 1K DAU |
 | R7 | Crisp, uncluttered UI | Two-pane layout (note list + editor), no toolbars or formatting chrome, mobile-friendly. Warm "paper and ink" palette with a terracotta accent, in light and dark (follows the OS), all text at WCAG AA contrast |
 | R8 | Monolith, containerised, deployable to AWS | One Go binary serves the API, the WebSocket and the embedded web UI; a 13 MB distroless image; ECS Fargate + RDS (§9) |
 | R9 | An admin with every permission | `admin` user type: open, edit, share or delete any note, manage users; an admin panel in the UI (§6.1) |
 | R10 | Room for role-based features (e.g. premium) | Every user has a `user_type` (`admin`/`std`/`premium`), and code checks **permissions** granted per type (§6.1) |
-| R11 | Forgot password | Emailed single-use reset link, 30-minute expiry; the email also reminds the user of their username (§6.2) |
-| R12 | Nobody can claim someone else's email | Emails are verified by an emailed link. Only a verified email is unique, receives reset links or grants admin (§6.3) |
+| R11 | Forgot password | Emailed single-use reset link to the account's registered (verified) email, 30-minute expiry; the email also reminds the user of their username (§6.2) |
+| R12 | Nobody can claim someone else's email | Emails are verified by an emailed link. Only a verified email is unique, activates an account, receives reset links or grants admin (§6.3) |
+| R13 | Proper logging | Structured, levelled logs (`log/slog`) with a request ID on every line, an access log, and no secrets or emails logged (§9.1) |
+| R14 | Normalised schema, nothing stored that isn't needed | Each fact has one home: ownership only in `notes.owner_id`, a 200-character preview instead of the note's full text, no copy of the username as the display name (§4) |
 
-**Non-goals (v1):** rich text formatting, read-only sharing, public links,
-note history UI, multi-region.
+**Non-goals (v1):** rich text formatting, public links, note history UI,
+multi-region.
 
 ## 2. Architecture
 
@@ -61,14 +63,18 @@ flowchart LR
   * **HTTP** (`internal/api`): thin handlers that decode, validate shape,
     call a service and write the response. `server.go` declares the small
     interfaces each handler group consumes (`Accounts`, `Sessions`,
-    `PasswordResets`, `Notes`, `Admin`, `Live`) and the routes;
-    `middleware.go` holds security headers, CSRF, auth and rate limiting;
-    `respond.go` maps errors to status codes.
+    `PasswordResets`, `EmailVerification`, `Notes`, `Admin`, `Live`) and
+    the routes; `middleware.go` holds the request ID, access log, security
+    headers, CSRF, auth and rate limiting; `respond.go` maps errors to
+    status codes (and logs 5xx).
   * **Services** (business rules, no SQL, no HTTP):
-    * `internal/auth`: `Accounts` (register, authenticate), `Sessions`,
-      `PasswordResetter`, validation, password hashing
-    * `internal/notes`: create, list, open, delete, share and unshare,
-      including who may manage a note and kicking revoked editors
+    * `internal/auth`: `Accounts` (register, authenticate, check
+      credentials, validate email changes), `EmailVerifier` (activation and
+      email-change links), `Sessions`, `PasswordResetter`, validation,
+      password hashing
+    * `internal/notes`: create, list, open, delete, share (as viewer or
+      editor), change roles and unshare, including who may manage or edit a
+      note and updating or kicking live connections
     * `internal/admin`: user and note administration, with the lockout
       guards
     * `internal/collab`: hubs (live editing)
@@ -76,23 +82,29 @@ flowchart LR
   * **Infrastructure:**
     * `internal/store`: Postgres, one file per area (`users.go`,
       `sessions.go`, `notes.go`, `documents.go`, `admin.go`,
-      `password_reset.go`, `singleton.go`)
+      `password_reset.go`, `email_verification.go`, `singleton.go`)
     * `internal/mail`: the `Sender` interface, with SMTP and log
       implementations
     * `internal/audit`: the audit log (`audit.Logger.Record`)
+    * `internal/logging`: builds the `slog` logger from config and carries
+      request-scoped attributes in the context (§9.1)
     * `internal/config`: environment parsing
   * **Shared:** `internal/apperr`, typed errors (`Invalid`, `Unauthorized`,
-    `Forbidden`, `NotFound`, `Conflict`). Services return them and
+    `Forbidden`, `NotFound`, `Conflict`, `TooManyRequests`), optionally with
+    a machine-readable `Code` (for example `not_activated`). Services return them and
     `api/respond.go` turns the kind into an HTTP status, so services never
     know about HTTP.
   * `web`: the embedded UI; `migrations`: the embedded SQL.
 * **Each service declares the interfaces it needs** (for example
   `notes.Store`, `admin.Live`, `auth.ResetStore`) with only the methods it
   calls. `*store.Store` and `*collab.Manager` satisfy them implicitly, and
-  unit tests substitute fakes.
+  unit tests substitute fakes. Services take an optional `Log *slog.Logger`
+  (nil discards), injected by `main.go`.
 * **Front end modules** (`web/static`):
   * `app.js`: the entry point and router
-  * `api.js`: every endpoint call
+  * `log.js`: levelled browser logging (§9.1)
+  * `api.js`: every endpoint call; errors carry the status, `code` and
+    the server's request ID
   * `dom.js`: rendering helpers. `render()` also gives every password
     input a Show/Hide toggle (`password-reveal.js`), so new password
     fields get it without extra code
@@ -101,7 +113,7 @@ flowchart LR
   * `live.js`: owns the open note session
   * `collab.js`: Yjs sync
   * `views/`: one module per screen (`auth`, `shell`, `list`, `editor`,
-    `share`, `admin`, `session`). Auth screens and admin tabs are data
+    `share`, `admin`, `email`, `session`, `save-status`). Auth screens and admin tabs are data
     tables (`AUTH_MODES`, `TABS`), so new ones are added as entries.
 * **No build step for the front end.** It is vanilla ES modules. Yjs is
   vendored as a single ESM file (`web/static/vendor/yjs.mjs`), so there is no
@@ -136,25 +148,45 @@ flowchart LR
 ## 4. Data model
 
 ```
-users(id, username CITEXT UNIQUE, email CITEXT, email_verified_at, name, password_hash, user_type ∈ {admin, std, premium} DEFAULT std, created_at)
-  -- UNIQUE(email) WHERE email_verified_at IS NOT NULL
-password_resets(token_hash PK, user_id → users, expires_at, used_at, created_at)
+users(id, username CITEXT UNIQUE, email CITEXT, email_verified_at, name NULL, password_hash,
+      user_type ∈ {admin, std, premium} DEFAULT std, created_at)
+  -- UNIQUE(email) WHERE email_verified_at IS NOT NULL; name NULL = show the username
 email_verifications(token_hash PK, user_id → users, email, expires_at, created_at)
-sessions(token_hash PK, user_id → users, expires_at)
-notes(id UUID, owner_id → users, title, content, ydoc BYTEA, snapshot_seq, created_at, updated_at)
-note_access(note_id → notes, user_id → users, role ∈ {owner, editor}, PK(note_id,user_id))
+password_resets(token_hash PK, user_id → users, expires_at, created_at)
+sessions(token_hash PK, user_id → users, expires_at, created_at)
+notes(id UUID, owner_id → users, title, preview ≤ 200 chars, ydoc BYTEA, snapshot_seq, created_at, updated_at)
+note_access(note_id → notes, user_id → users, role ∈ {editor, viewer}, created_at, PK(note_id,user_id))
 note_updates(seq BIGSERIAL PK, note_id → notes, data BYTEA, created_at)
 ```
 
+* **Accounts.** `email_verified_at` set means the account is **active**
+  (§6.3). An unactivated account can't sign in, can't be shared with, and
+  is deleted after `UNACTIVATED_ACCOUNT_TTL_DAYS` if it owns no notes.
+* **Who can open a note.** The owner (`notes.owner_id`) and everyone in
+  `note_access`: `editor` (view and edit) or `viewer` (view only). Users
+  with `notes:all` can open any note. The role `owner` reported by the API
+  is derived from `owner_id`; it isn't stored.
 * `notes.ydoc` is the compacted Yjs state. `note_updates` holds the updates
   received since the last compaction (`seq > snapshot_seq`).
-* `notes.title` and `notes.content` are a **plain-text projection** written
-  at compaction time. They exist only to render and search the note list
-  without decoding Yjs on the server.
+* `notes.title` and `notes.preview` are a **plain-text projection** written
+  at compaction time, so the note list renders without decoding Yjs on the
+  server. Only the first 200 characters of the body are kept (a `CHECK`
+  enforces it): the full text lives in `ydoc` and nothing else reads it.
+* **Normalisation** (migration `006`). Each fact is stored once and only
+  where something reads it:
+  * ownership only in `notes.owner_id` (no `owner` row in `note_access`);
+  * `users.name` is `NULL` unless it differs from the username (readers
+    use `coalesce(name, username)`);
+  * reset and verification tokens are deleted when used or expired, not
+    flagged (no `used_at`);
+  * indexes exist only for queries that use them (`notes_owner_idx`,
+    `users_verified_email_key`, `users_unactivated_idx`, …).
+  * Deliberate derived data: `title` and `preview` (above), and
+    `updated_at` for sorting. The server can't derive them from Yjs bytes.
 * Deleting a note cascades to its access rows and updates. Deleting a user
-  cascades to their sessions, notes and access rows.
+  cascades to their sessions, tokens, notes and access rows.
 * Migrations are embedded SQL files applied at startup, guarded by an
-  advisory lock (`schema_migrations` table).
+  advisory lock (`schema_migrations` table), and logged.
 
 ## 5. Real-time collaboration
 
@@ -170,13 +202,21 @@ Binary frames carry `[type:1][seq:8, big-endian][payload]`:
 | S→C | 3 `ack` | Your update was stored durably as `seq` |
 
 Text frames carry JSON:
-* `{"type":"synced","seq"}` marks the end of the initial state.
+* `{"type":"synced","seq","canEdit"}` marks the end of the initial state
+  and says whether this connection may edit.
 * `{"type":"presence","users":[{id,name}]}` lists who is connected.
-* The client sends `{"type":"snapshot","seq","title","content","state"}`
-  (base64 Yjs state) to compact the history.
+* `{"type":"access","canEdit"}` tells a connected user that the owner
+  changed their access; the editor locks or unlocks in place.
+* The client sends `{"type":"snapshot","seq","title","preview","state"}`
+  (base64 Yjs state, and the first 200 characters of the body) to compact
+  the history.
 
-Close codes: `4003` means access was revoked or the note was deleted; `4009`
-means the note is full. The client does not auto-reconnect after either.
+**Viewers** receive everything but send nothing: no updates and no
+snapshots.
+
+Close codes: `4003` means access was revoked, the note was deleted, or a
+view-only connection sent an edit; `4009` means the note is full. The
+client does not auto-reconnect after either.
 
 ### 5.2 Server: the hub
 
@@ -187,15 +227,19 @@ serialises all work for that note:
    and 3 tabs per user. Load the snapshot and pending updates from the DB
    on first join. Capture the initial frames (snapshot, updates, `synced`)
    *before* the client is visible to broadcasts. Then broadcast presence.
-2. **Update.** `INSERT` into `note_updates` (which assigns `seq`), append it
+2. **Update.** Refuse it if the client is view-only (`ErrReadOnly`: the
+   socket closes with `4003`). Otherwise `INSERT` into `note_updates` (which assigns `seq`), append it
    to memory, ack the sender, and enqueue it to everyone else. Because the
    DB write and the fan-out happen under the same lock, **every client
    receives sequence numbers in increasing order**. If the DB write fails,
    nothing is broadcast and the socket closes, so the client resyncs.
-3. **Snapshot.** Accept it only if `snapshot_seq ≤ seq ≤ lastSeq`. In one
-   transaction, replace `ydoc`/`title`/`content` and delete the updates with
-   `seq ≤ snapshot seq`.
+3. **Snapshot.** Accept it only from a client that can edit, and only if
+   `snapshot_seq ≤ seq ≤ lastSeq`. In one transaction, replace
+   `ydoc`/`title`/`preview` and delete the updates with `seq ≤ snapshot seq`.
 4. **Leave.** Remove the client. The last one out discards the hub.
+5. **Access change.** `Manager.SetCanEdit` flips a connected user's
+   `canEdit` flag (an atomic on the client) and sends them an `access`
+   frame, so changing someone between viewer and editor needs no reconnect.
 
 Each client has a 256-frame outbound buffer. A client that falls behind is
 disconnected, never waited on, so one slow phone cannot stall nine other
@@ -241,41 +285,54 @@ server has not issued (`S > lastSeq`) is rejected. This argument assumes a
   and only its SHA-256 is stored, so a DB leak does not leak sessions. The
   cookie is HttpOnly and `SameSite=Lax`, with `Secure` in production. The
   TTL is 14 days. Expired rows are purged hourly. Logout deletes the row.
+* **Registration and activation.** Registering needs a username, an email
+  and a password, and creates an **inactive** account with no session. The
+  account activates when the link emailed to that address is opened
+  (§6.3). Until then sign-in answers `403 {code:"not_activated"}` (only
+  after the password is checked, so it reveals nothing to strangers), and
+  sessions of inactive accounts are never honoured.
 * **Identity.** Users sign in with a **username**, which is case-insensitive.
   It must be 3–32 characters from `a-z`, `0-9`, `.`, `_` and `-`, starting
   with a letter or digit. It is enforced by the API and by a DB `CHECK`.
   * The **email is private**. Only the user and admins see it, and it is
-    used only for password recovery, once verified (§6.3).
-  * Sharing works by username, and collaborator lists show usernames,
-    never emails.
+    used only for activation, email changes and password recovery (§6.3).
+  * Sharing works **by username only** (an email is not looked up), and
+    collaborator lists show usernames, never emails. Only active accounts
+    can be shared with.
   * An email can't be used to sign in.
 * **Passwords.** bcrypt, 8–72 characters. Unknown usernames are compared
   against a dummy hash so timing doesn't reveal which accounts exist.
-* **Rate limiting.** Login, register, forgot, reset and verify-email allow 10 attempts per
-  minute per IP
+* **Rate limiting.** Login, register, resend-activation, forgot, reset and
+  verify-email allow 10 attempts per minute per IP
   (in memory, `AUTH_RATE_PER_MIN`). Behind the ALB the client IP comes from
   the last `X-Forwarded-For` hop (`TRUST_PROXY=true`).
 * **CSRF.** `SameSite=Lax` cookies, and state-changing requests must be
   `application/json` (cross-site forms can't send that without a preflight,
   which is never granted). The WebSocket handshake checks `Origin` against
   `Host` (plus `ALLOWED_ORIGINS`).
-* **Authorization.** Every note endpoint and the WebSocket check
-  `note_access`, or the `notes:all` permission (§6.1). Notes you can't
-  access return **404**, not 403, so their existence isn't leaked. Only the
-  owner (or an admin) can share, remove others or delete. An editor can
-  leave.
+* **Authorization.** Every note endpoint and the WebSocket check ownership
+  and `note_access`, or the `notes:all` permission (§6.1). Notes you can't
+  access return **404**, not 403, so their existence isn't leaked.
+  * **Edit vs view.** The owner, editors and `notes:all` users can edit
+    (`notes.CanEdit`); viewers can only read. The server enforces it on the
+    socket (§5.2), not just in the UI.
+  * Only the owner (or an admin) can share, change roles, remove others or
+    delete. A collaborator can leave.
 * **Revocation is immediate.** Removing a collaborator, deleting a note,
   demoting an admin or deleting a user kicks the affected sockets (close
-  `4003`). The user type is read from the DB on every request, so type
+  `4003`). Changing someone between viewer and editor applies to their open
+  editor at once (§5.2). The user type is read from the DB on every request, so type
   changes apply on the next request with no re-login.
 * **Headers.** A strict CSP (`default-src 'self'`, no inline script or
   style), `X-Frame-Options: DENY`, `nosniff` and `Referrer-Policy`.
 * **Input limits.** JSON bodies are capped at 64 KiB, WebSocket messages at
-  4 MiB, titles at 200 characters and the content projection at 1 MiB.
+  4 MiB, titles and the stored preview at 200 characters.
 * **Known gap.** The server cannot validate Yjs payloads, so a malicious
   *authorized* editor could corrupt a note they have access to. This is
-  accepted in v1 because editors are trusted by the owner. Note history
-  (§11) would be the remedy.
+  accepted in v1 because editors are trusted by the owner (share as
+  **Can view** otherwise). Note history (§11) would be the remedy.
+* **Logs** never contain passwords, raw tokens, cookies or email addresses
+  (§9.1).
 
 ### 6.1 User types and RBAC
 
@@ -286,7 +343,7 @@ between tiers by editing that table alone.
 
 | Permission | What it allows | std | premium | admin |
 |---|---|:-:|:-:|:-:|
-| *(baseline)* | Create notes; edit, share and delete your own; edit notes shared with you | ✓ | ✓ | ✓ |
+| *(baseline)* | Create notes; edit, share and delete your own; edit notes shared with you as an editor, view notes shared as a viewer | ✓ | ✓ | ✓ |
 | `notes:all` | Open, edit, share, unshare and delete **any** note | | | ✓ |
 | `users:manage` | Admin panel: list all users and notes, change user types, delete users | | | ✓ |
 
@@ -304,8 +361,11 @@ between tiers by editing that table alone.
 * **Audit.** Admin and destructive actions are written to the structured
   log as `msg=audit` with the actor, action and target:
   * `set_user_type`, `delete_user`
-  * `delete_note`, `share_note`, `unshare_note`
-  * `reset_password`, `verify_email`, `promote_admin`
+  * `delete_note`, `share_note` (with the role), `set_note_role`,
+    `unshare_note`
+  * `activate_account`, `change_email`, `reset_password`, `promote_admin`
+
+  Audit lines carry the request's `request_id` (§9.1).
 * **Adding a permission:**
   1. Add a constant in `internal/rbac`.
   2. Grant it in `grants`.
@@ -322,8 +382,8 @@ between tiers by editing that table alone.
 2. **Token.** If an account has **verified** that email (§6.3),
    `auth.PasswordResetter` creates 256
    random bits and stores only their SHA-256 in `password_resets`, expiring
-   after `PASSWORD_RESET_TTL_MINUTES` (default 30). Older unused tokens for
-   that user are deleted.
+   after `PASSWORD_RESET_TTL_MINUTES` (default 30). The user's older tokens
+   are deleted.
    * A **1-minute cooldown** per account stops the endpoint being used to
      flood someone's inbox. Requests during the cooldown look identical to
      the client.
@@ -332,8 +392,9 @@ between tiers by editing that table alone.
    reach access logs or `Referer` headers. The email also reminds the user
    of their username, which covers "forgot username" too.
 4. **Reset.** `POST /api/auth/reset {token,password}` runs one transaction:
-   * Validate that the token is unused and unexpired (with a row lock).
-   * Set the new password and mark the account's outstanding tokens used.
+   * Validate that the token exists and is unexpired (with a row lock).
+   * Set the new password and delete the account's tokens, which is what
+     makes each link single-use.
    * **Delete all of the user's sessions.**
 
    The server then closes the user's live editing sockets and signs in the
@@ -351,83 +412,94 @@ between tiers by editing that table alone.
    can still sign in after a reset, and the reset email tells them their
    username.
 
-### 6.3 Email verification
-
-**The problem it fixes.** Anyone could register with someone else's email.
-That blocked the real owner from registering, let the squatter's account
-receive the owner's password reset emails, and made anyone who typed an
-`ADMIN_EMAILS` address an admin.
+### 6.3 Account activation and email verification
 
 **The rule: an email that hasn't been verified proves nothing and grants
-nothing.**
+nothing.** Verifying the first email **activates** the account.
 
+* **Activation.** A new account can't sign in, receive a session or be
+  shared with until its owner opens the link sent to the registration
+  email. This proves the email is theirs before it is ever used for
+  recovery.
 * **Uniqueness.** Only verified emails are unique, enforced by the partial
   index `users_verified_email_key`. Registration never fails because of the
-  email, so a squatter can't block the owner and registration doesn't reveal
-  which emails exist.
+  email, so a squatter can't block the owner, and registration doesn't
+  reveal which emails exist. The squatter's account never activates.
 * **Recovery.** Password reset looks up only the account that **verified**
   the email (`store.UserByVerifiedEmail`).
 * **Admin.** `ADMIN_EMAILS` grants admin only on verification, and at
   startup only to verified accounts.
+* **Cleanup.** Accounts that stay unactivated for
+  `UNACTIVATED_ACCOUNT_TTL_DAYS` (default 7) and own no notes are deleted by
+  the hourly cleanup, which frees their username (for example after a
+  mistyped email).
 
 **Flow** (`auth.EmailVerifier`):
 
-1. **Send.** On registration and on email change, the server emails
-   `APP_BASE_URL/#/verify?token=…` after responding. As with resets, the
-   token is 256 random bits in the URL fragment, and only its SHA-256 is
-   stored.
-   * The token is **bound to the email** it was sent to, so a link for an
-     old or mistyped address can't verify a new one.
-   * Links last `EMAIL_VERIFY_TTL_HOURS` (default 24). Earlier links stay
-     valid until they expire.
-   * Users can resend (`POST /api/me/email/verification`), with a 1-minute
-     per-account cooldown that returns `429`.
+1. **Send.** Registration emails `APP_BASE_URL/#/verify?token=…` ("Activate
+   your Shared Notes account") after responding. As with resets, the token
+   is 256 random bits in the URL fragment, and only its SHA-256 is stored.
+   * The token is **bound to the email** it was sent to
+     (`email_verifications.email`).
+   * Links last `EMAIL_VERIFY_TTL_HOURS` (default 24).
+   * **Resend:** the sign-in screen offers "Send a new activation link"
+     after a `not_activated` answer. `POST /api/auth/activation
+     {username,password}` needs the password, so strangers can't probe
+     accounts or flood inboxes, and has a 1-minute per-account cooldown
+     (`429`).
 2. **Verify.** `POST /api/auth/verify-email {token}` needs no session, so
-   the link works in any browser. In one transaction it checks the token
-   and that the user still has that email, sets `email_verified_at`, and
-   deletes the user's other tokens. If another account already verified
-   the email, the unique index rejects it with `409`. Only the inbox owner
-   can see that answer, because only they have the link.
-3. **Change email.** `PUT /api/me/email {email,password}` requires the
-   current password, so a hijacked session can't redirect recovery. A new
-   address starts unverified and gets a link.
+   the link works in any browser. In one transaction it sets
+   `users.email` to the token's email, sets `email_verified_at`, and
+   deletes all the user's tokens. It answers `{message, activated}`. If
+   another account already verified the email, the unique index rejects
+   it with `409`; only the inbox owner can see that, because only they have
+   the link.
+3. **Change email** (active accounts). `PUT /api/me/email {email,password}`
+   requires the current password, so a hijacked session can't redirect
+   recovery. It **doesn't change the email yet**: it sends a "Confirm your
+   new email" link to the new address, and the current email stays in use
+   (for reset too) until that link is opened. A newer change request
+   invalidates earlier change links.
 
-**In the UI**, a prompt in the sidebar shows the email, a **Resend link**
-button and a **Change email** button until the user verifies. `#/verify`
-confirms the link automatically on load.
+**In the UI:** registering shows "We sent an activation link to a•••@…";
+signing in early shows the error and the resend button; `#/verify` confirms
+the link automatically on load. **Change email** sits in the sidebar.
 
-**Existing accounts** start unverified (migration `004`). They see the
-prompt, and they can't use "Forgot password" until they verify. Admins
-keep their type.
+**Existing accounts.** Migration `004` left them unverified, and migration
+`005` signs those out: they must activate (sign in → "Send a new
+activation link") before they can use the app. Admins keep their type.
 
 ## 7. HTTP API
 
 | Method & path | Who | Purpose |
 |---|---|---|
-| `POST /api/auth/register` `{username,email,password,name?}` | public | Create an account, sign in and email a verification link (`name` defaults to the username). 409 only for a taken username: emails start unverified (§6.3) |
-| `POST /api/auth/login` `{username,password}` | public | Sign in |
+| `POST /api/auth/register` `{username,email,password,name?}` | public | Create an **inactive** account and email its activation link → `201 {username,message}`, **no session**. `username` and `email` are required; without `name` the username is shown. 409 only for a taken username (§6.3) |
+| `POST /api/auth/login` `{username,password}` | public | Sign in → the user. 401 for wrong credentials; `403 {code:"not_activated"}` if the password is right but the account isn't activated |
+| `POST /api/auth/activation` `{username,password}` | public | Resend the activation link → `202 {message}`. 401 wrong credentials, 409 already active, 429 within the cooldown |
+| `POST /api/auth/verify-email` `{token}` | public | Open an activation or email-change link → `{message,activated}`. 400 for an invalid or expired token, 409 if another account verified the email (§6.3) |
 | `POST /api/auth/forgot` `{email}` | public | Always `202 {message}`; emails a reset link if an account has verified that email (§6.2) |
 | `POST /api/auth/reset` `{token,password}` | public | Set a new password, revoke all sessions, sign in. 400 if the token is invalid, used or expired |
-| `POST /api/auth/verify-email` `{token}` | public | Verify an email from its link → `{message}`. 400 for an invalid or expired token, 409 if another account verified the email (§6.3) |
 | `POST /api/auth/logout` | any | End the session |
-| `GET /api/me` | user | Current user: `{id,username,email,emailVerified,name,userType,permissions[]}` (login, register and reset return the same) |
-| `PUT /api/me/email` `{email,password}` | user | Change email (needs the current password). It becomes unverified and a link is sent. Returns the user |
-| `POST /api/me/email/verification` | user | Resend the verification link → `202 {message}`. 429 within the cooldown, 409 if already verified |
-| `GET /api/notes` | user | Notes I own or that are shared with me (title, preview, role) |
+| `GET /api/me` | user | Current user: `{id,username,email,emailVerified,name,userType,permissions[]}` (login and reset return the same) |
+| `PUT /api/me/email` `{email,password}` | user | Request an email change (needs the current password) → `202 {message}`. The link goes to the new address; the email changes when it's opened. 429 within the cooldown |
+| `GET /api/notes` | user | Notes I own or that are shared with me (title, preview, role, shared) |
 | `POST /api/notes` | user | Create a note → `{id}` |
-| `GET /api/notes/{id}` | owner/editor/`notes:all` | Metadata and my role (`owner`, `editor`, or `admin` when access comes only from `notes:all`) |
+| `GET /api/notes/{id}` | owner/collaborator/`notes:all` | Metadata, my role (`owner`, `editor`, `viewer`, or `admin` when access comes only from `notes:all`) and `canEdit` |
 | `DELETE /api/notes/{id}` | owner/`notes:all` | Delete the note for everyone |
-| `GET /api/notes/{id}/collaborators` | owner/editor/`notes:all` | List the people with access |
-| `POST /api/notes/{id}/collaborators` `{username}` | owner/`notes:all` | Share with a registered user (a leading `@` is allowed). Collaborator entries are `{id,username,name,role}`, with no email |
+| `GET /api/notes/{id}/collaborators` | owner/collaborator/`notes:all` | The owner first, then collaborators: `{id,username,name,role}`, with no email |
+| `POST /api/notes/{id}/collaborators` `{username,role?}` | owner/`notes:all` | Share with an active user **by username** (a leading `@` is allowed). `role` is `editor` (can view and edit, the default) or `viewer` (can view) |
+| `PATCH /api/notes/{id}/collaborators/{userId}` `{role}` | owner/`notes:all` | Change a collaborator between `viewer` and `editor`; applies to their open editor at once |
 | `DELETE /api/notes/{id}/collaborators/{userId}` | owner/`notes:all`, or self | Remove someone, or leave |
-| `GET /api/notes/{id}/ws` | owner/editor/`notes:all` | Live editing (§5) |
+| `GET /api/notes/{id}/ws` | owner/collaborator/`notes:all` | Live editing, or live viewing for viewers (§5) |
 | `GET /api/admin/users?q=` | `users:manage` | All users (up to 500) with type and note counts; searches name and email |
 | `PATCH /api/admin/users/{userId}` `{userType}` | `users:manage` | Change a user's type (not your own admin rights) |
 | `DELETE /api/admin/users/{userId}` | `users:manage` | Delete a user and every note they own (not yourself) |
 | `GET /api/admin/notes?q=` | `users:manage` | All notes (up to 500); searches title, owner name and email |
 | `GET /healthz` | public | Liveness plus a DB ping (used by the ALB) |
 
-Errors use the shape `{"error":"human readable message"}`.
+Errors use the shape `{"error":"human readable message","code":"…"}`;
+`code` is present only where the client acts on it (`not_activated`).
+Every response carries an `X-Request-Id` header matching the server logs.
 
 ## 8. Capacity, performance and scaling
 
@@ -508,8 +580,9 @@ That is acceptable for the target scale, but it is the main trade-off of v1.
 
 ## 9. Deployment
 
-* **Local:** `docker compose up --build` starts Postgres and the app on
-  `:8080`.
+* **Local:** `docker compose up --build` starts Postgres, Mailpit and the
+  app on `:8080` (`docker compose logs -f app` for logs; set
+  `LOG_LEVEL=debug` for detail).
 * **AWS** (step by step in [DEPLOY_AWS.md](DEPLOY_AWS.md)):
 
 ```mermaid
@@ -520,7 +593,7 @@ flowchart LR
   ECS -. pulls image .-> ECR[ECR]
   ECS -. DB credentials .-> SM[Secrets Manager<br/>RDS-managed secret]
   ECS -. logs .-> CW[CloudWatch Logs]
-  ECS -->|SMTP 587 STARTTLS| SES[Amazon SES<br/>verification + reset email]
+  ECS -->|SMTP 587 STARTTLS| SES[Amazon SES<br/>activation, email-change + reset email]
   GH[GitHub Actions] -->|OIDC role: push image, redeploy| ECR
 ```
 
@@ -543,21 +616,61 @@ App → DB on 5432 only. RDS is not publicly accessible.
 | `ADMIN_EMAILS` | none | Comma-separated emails whose account becomes `admin` once it **verifies** the email (§6.1, §6.3) |
 | `APP_BASE_URL` | `http://localhost:8080` | Public URL used in emailed links (must be absolute http/https) |
 | `PASSWORD_RESET_TTL_MINUTES` | 30 | Lifetime of a reset link |
-| `EMAIL_VERIFY_TTL_HOURS` | 24 | Lifetime of an email verification link |
-| `SMTP_HOST` | none | SMTP server. Unset means emails are **logged, not sent** (dev only) |
+| `EMAIL_VERIFY_TTL_HOURS` | 24 | Lifetime of an activation or email-change link |
+| `UNACTIVATED_ACCOUNT_TTL_DAYS` | 7 | Accounts never activated (and owning no notes) are deleted after this, freeing the username. Must cover the link lifetime |
+| `LOG_LEVEL` | `info` | `debug`, `info`, `warn` or `error` (§9.1) |
+| `LOG_FORMAT` | `json` | `json` (production, CloudWatch) or `text` (docker-compose uses `text`) |
+| `SMTP_HOST` | none | SMTP server. Unset means emails are **not sent**; their links are logged at `debug` only (dev only) |
 | `SMTP_PORT` | 587 | 465 = implicit TLS; otherwise STARTTLS when offered |
 | `SMTP_USERNAME`, `SMTP_PASSWORD` | none | SMTP credentials (SES SMTP credentials on AWS) |
 | `MAIL_FROM` | `Shared Notes <no-reply@localhost>` | Sender; must be a verified identity in SES |
+
+### 9.1 Logging
+
+All server logs go through one `*slog.Logger` built by `internal/logging`
+from `LOG_LEVEL` and `LOG_FORMAT` and injected from `main.go`. In
+production they are JSON lines on stdout, collected by CloudWatch Logs.
+
+* **Request correlation.** The middleware gives every request an ID
+  (reusing a safe upstream `X-Request-Id`), returns it in the
+  `X-Request-Id` header, and stores it in the context with
+  `logging.With`. After authentication `user_id` is added too. A context
+  handler appends these attributes to **every** line logged with that
+  context: by handlers, services, the audit log, background email sending
+  and the WebSocket for its whole life.
+* **Levels.**
+
+| Level | Used for | Examples |
+|---|---|---|
+| `debug` | Detail for diagnosing a problem; off in production | static file requests, rejected requests and their reason, hub join/leave/load, snapshots saved or ignored, cleanup runs with nothing to do, unsent dev emails |
+| `info` | Normal, notable events | startup config summary, migrations applied, one access-log line per API request, registrations, activations, sign-ins and failed sign-ins, emails sent, shares and role changes, live connections opened and closed, `audit` records |
+| `warn` | Degraded but recovered | 5xx in the access log, rate limit hits, SMTP not configured |
+| `error` | Needs attention | unexpected failures behind a 500, DB errors in the hub, failed email sends, cleanup failures, losing the instance lock, fatal startup errors |
+
+* **Access log.** `msg="http request"` with method, path, status,
+  `duration_ms`, client IP, `user_id` and `request_id`. API requests log at
+  `info`, static files and `/healthz` at `debug`.
+* **Never logged:** passwords, session cookies, raw reset or verification
+  tokens, email addresses or note contents. Users are identified by
+  `user_id`. The dev-only `LogSender` logs unsent emails (which contain
+  links) at `debug` only.
+* **Browser.** `web/static/log.js` has the same levels. Only warnings and
+  errors show by default; `localStorage.log = "debug"` shows the rest
+  (sync connects, reconnects, access changes, API calls with request IDs).
+  Uncaught errors are always logged.
+* **Adding logs.** Log with the request context (`InfoContext(ctx, …)`)
+  so lines carry the request ID; pick the level from the table; keep
+  messages constant and put data in attributes.
 
 ## 10. Testing
 
 | Layer | What | How |
 |---|---|---|
-| Unit | Hub ordering, the 10-user cap, compaction rules, kick, failed-write handling, 10 goroutines × 50 concurrent updates in identical order; the RBAC grants table. Password reset with fake store and sender: link, expiry, hashed storage, unknown emails, cooldown, weak passwords. Email verification with fakes: hashed tokens, single use, cooldown, links bound to the email, a second account refused, admin only on verification. Validators. Email building (encoding, header injection). `SMTPSender` against an in-process SMTP server | `go test -race ./...` |
-| End-to-end | Runs the **real browser sync code** (`collab.js` + Yjs) in Node against the running stack. Covers register, login, sharing and authorization; 10 live editors with the 11th refused; 400 concurrent inserts with none lost; concurrent inserts and deletes converging; revoking a live editor; persistence and compaction; delete. RBAC: default `std` type, admin bootstrap, an admin opening, editing and sharing an unshared note, the admin APIs refused to std and premium users, immediate type changes, lockout guards, deleting a user along with their notes. Accounts: case-insensitive username login, email not accepted as a login, duplicate username, username format, collaborators never seeing emails. Email verification: a squatter and the owner both registering one email, only the owner verifying it, the squatter's link refused with 409, reset going only to the verified account, claiming the admin email granting nothing, resend cooldown, change email with password. Forgot/reset through **Mailpit**: identical responses for unknown emails, the username reminder, cooldown, bad, weak and reused tokens, old sessions revoked | `./test/e2e/run.sh`, with the server started with `ADMIN_EMAILS=admin-e2e@example.com` |
-| Unit (services) | `notes.Service` (manage rules, share normalisation, unshare kicks) and `admin.Service` (self-demotion and self-deletion guards, kicks on demotion and deletion) with fake stores; `auth.Accounts` registration and authentication; `apperr` kinds | `go test -race ./...` |
-| Browser | Real Chromium (Playwright) against the running stack. Covers registering through the form, creating a note with autosave, sharing by @username with emails hidden, live co-editing in two browsers with presence, forgot to reset to sign-in, no admin UI for std users, and the admin panel (emails visible to admins, notes search, opening any note). Fails on any console, page or CSP error | `./test/ui/run.sh` (runs in the Playwright Docker image) |
-| Load | §8.1 | `go run ./test/load` |
+| Unit | Hub ordering, the 10-user cap, compaction rules, kick, failed-write handling, 10 goroutines × 50 concurrent updates in identical order; the RBAC grants table. Password reset with fake store and sender: link, expiry, hashed storage, unknown emails, cooldown, weak passwords. Activation and email change with fakes: hashed tokens, single use, cooldown, the new email applied only on confirmation, superseded change links refused, a second account refused, admin only on verification. Sign-in refused until activation. View-only clients refused by the hub (updates and snapshots) and promoted live. Logging: context attributes, level filtering, config validation. Validators. Email building (encoding, header injection). `SMTPSender` against an in-process SMTP server | `go test -race ./...` |
+| End-to-end | Runs the **real browser sync code** (`collab.js` + Yjs) in Node against the running stack. Covers activation (no session at registration, `not_activated` only with the right password, resend needs the password, cooldown), register, login, sharing by username only (not email, not unactivated accounts) and authorization; 10 live editors with the 11th refused; 400 concurrent inserts with none lost; concurrent inserts and deletes converging; revoking a live editor; persistence and compaction with a ≤200-character preview; **view-only sharing** (live view, promote and demote while connected, a forged edit refused with 4003); delete. RBAC: default `std` type, admin bootstrap, an admin opening, editing and sharing an unshared note, the admin APIs refused to std and premium users, immediate type changes, lockout guards, deleting a user along with their notes. Accounts: case-insensitive username login, email not accepted as a login, duplicate username, username format, collaborators never seeing emails. Email squatting: a squatter and the owner both registering one email, only the owner activating, the squatter's link refused with 409 and their account never activating, reset going only to the activated account. Change email: needs the password, nothing changes until the new address confirms, cooldown. Forgot/reset through **Mailpit**: identical responses for unknown emails, the username reminder, cooldown, bad, weak and reused tokens, old sessions revoked | `./test/e2e/run.sh`, with the server started with `ADMIN_EMAILS=admin-e2e@example.com` |
+| Unit (services) | `notes.Service` (manage rules, share normalisation and roles, `CanEdit`, role changes applied live, unshare kicks) and `admin.Service` (self-demotion and self-deletion guards, kicks on demotion and deletion) with fake stores; `auth.Accounts` registration and authentication; `apperr` kinds | `go test -race ./...` |
+| Browser | Real Chromium (Playwright) against the running stack. Covers registering through the form, sign-in refused until activation and the resend button, activating from the email, creating a note with autosave, sharing by @username as **Can view** (read-only editor updating live) with emails hidden, switching to **Can edit** with the open editor unlocking, live co-editing in two browsers with presence, changing email through the confirmation link, forgot to reset to sign-in, no admin UI for std users, and the admin panel (emails visible to admins, notes search, opening any note). Fails on any console, page or CSP error | `./test/ui/run.sh` (runs in the Playwright Docker image) |
+| Load | §8.1 (accounts activated through Mailpit) | `go run ./test/load` |
 | CI | Unit and e2e on every push and PR | `.github/workflows/ci.yml` |
 
 ## 11. Known limitations and future work
@@ -566,9 +679,11 @@ App → DB on 5432 only. RDS is not publicly accessible.
   editor such as ProseMirror or Tiptap, but that needs a JS build step.
 * Sharing requires the invitee to have registered already (no email
   invitations).
-* Unverified accounts can't recover a forgotten password. That is
-  deliberate, but an account whose owner never verified is lost if they
-  forget the password.
+* An account registered with a mistyped email can't be activated or
+  recovered; it is deleted after `UNACTIVATED_ACCOUNT_TTL_DAYS` so the
+  username can be registered again.
+* Changing email doesn't notify the old address. A "your email was
+  changed" notice would be a cheap addition.
 * There is no version history UI. The update log is compacted away, so
   history would need periodic snapshot retention.
 * Rolling deploys cause a short reconnect window (§8.2).
@@ -602,9 +717,49 @@ App → DB on 5432 only. RDS is not publicly accessible.
 | 2026-12-10 | Existing accounts aren't grandfathered as verified | Their emails were never proven and could have been squatted. Verifying is one click from the in-app prompt |
 | 2026-12-10 | Keep 60 ms client batching and one `INSERT` per update | Near-instant co-editing, with every acked edit durable. ~5–8 writes/s per typist is far below measured capacity at 1K DAU. Longer batching or server group commit (§8.1) are the levers if that changes |
 | 2026-12-10 | Password Show/Hide toggle added by `render()` for every `input[type=password]`, with the field re-masked on submit | One place covers all current and future password fields. Re-masking keeps browsers' save-password prompts working; the input is named by its label text alone so screen readers don't hear "Show password" in the field name |
+| 2026-12-10 | Accounts must be activated by an emailed link before signing in | The user's requirement. It proves the email before it is trusted for recovery, and a squatter's account never becomes usable |
+| 2026-12-10 | `not_activated` is returned only after the password is checked; resending needs the username and password | Doesn't reveal which accounts exist or are pending, and strangers can't use resend to flood an inbox |
+| 2026-12-10 | Activation is `email_verified_at IS NOT NULL`, not a separate flag | One fact, one column: an account is active exactly when it has a verified email, and email changes keep it verified (below) |
+| 2026-12-10 | Email change is pending until confirmed; the old email stays in use | An active account always has a verified email, so it never gets locked out or loses recovery mid-change. The pending address lives only in `email_verifications` |
+| 2026-12-10 | Unactivated accounts without notes are deleted after 7 days | Otherwise a mistyped email or abandoned sign-up holds the username forever. Accounts with notes (legacy ones) are kept |
+| 2026-12-10 | Viewer/editor roles in `note_access`, enforced in the hub; live role changes by an `access` frame | Hiding the UI isn't enough: a tampered client could still send edits. Switching in place avoids dropping the viewer's connection |
+| 2026-12-10 | Empty `role` when sharing means `editor` | Keeps older clients working; the UI always sends a role |
+| 2026-12-10 | Normalise the schema (migration `006`): ownership only in `notes.owner_id`, `preview` (200 chars) instead of full `content`, `name` NULL when it equals the username, delete-on-use tokens, drop unused indexes | The user's request: store each fact once and nothing that isn't read. The owner row in `note_access` could disagree with `owner_id`; the full-text copy duplicated `ydoc` for a 160-character preview |
+| 2026-12-10 | Keep `title`, `preview` and `updated_at` as derived columns | The server treats Yjs as opaque bytes (§5.4), so it can't compute them on read; they are kept small |
+| 2026-12-10 | Logging with stdlib `log/slog`, request and user IDs carried in the context by a wrapping handler | No dependency; every layer logs with `ctx` and gets correlation for free, including the audit log and background email sends. JSON in production for CloudWatch Logs Insights |
+| 2026-12-10 | Expected rejections (4xx) at `debug`, the access line at `info`, 5xx at `error` | Production logs stay readable and alarms can key on `level=ERROR`, while debug still explains every refusal |
 | 2026-12-10 | Admin access to private notes is logged, not blocked | "Admin has all permissions" was the requirement; the audit log gives accountability |
 
 ## 13. Changelog
+
+* **2026-12-10.** Account activation, view-only sharing, normalised schema
+  and logging:
+  * **Activation.** Registration (username + email required) no longer
+    signs in; the account activates from an emailed link. Login answers
+    `403 not_activated` until then, with `POST /api/auth/activation` to
+    resend (needs the password). Unactivated accounts can't be shared with
+    and are deleted after `UNACTIVATED_ACCOUNT_TTL_DAYS` (default 7) if
+    they own no notes. Migration `005` signs out unactivated accounts.
+  * **Email change** now keeps the current email until the link sent to
+    the new address is opened (`PUT /api/me/email` → `202`).
+    `POST /api/me/email/verification` and the sidebar verify prompt are
+    gone (every signed-in user is verified); **Change email** sits in the
+    sidebar.
+  * **Sharing** by username with **Can view** (`viewer`) or **Can edit**
+    (`editor`); `PATCH /api/notes/{id}/collaborators/{userId}` changes it.
+    The hub refuses edits and snapshots from viewers and switches open
+    editors in place (`access` frame, `canEdit` in `synced`).
+  * **Normalised schema** (migration `006`, §4): no `owner` rows in
+    `note_access`, `notes.content` → `notes.preview` (≤200 chars),
+    `users.name` NULL when it equals the username, `password_resets.used_at`
+    dropped, unused indexes dropped, `notes_owner_idx` added.
+  * **Logging** (§9.1): `internal/logging`, `LOG_LEVEL` and `LOG_FORMAT`,
+    request IDs (`X-Request-Id`) and user IDs on every line, an access log,
+    logs across services, the hub, mail and cleanup; secrets and emails
+    never logged (the dev `LogSender` logs links at `debug` only). Audit
+    records carry the request context. Browser `log.js`.
+  * `apperr` errors can carry a `code`; error bodies include it.
+  * Tests: unit, API e2e, UI and load tests updated for all of the above.
 
 * **2026-12-10.** UI: Show/Hide toggle on every password field (sign in,
   register, reset, change email), via `password-reveal.js` applied in

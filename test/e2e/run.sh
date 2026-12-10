@@ -10,6 +10,7 @@ docker run --rm --add-host=host.docker.internal:host-gateway \
   -e BASE_URL="${BASE_URL:-http://host.docker.internal:8080}" \
   -e MAILPIT_URL="${MAILPIT_URL:-http://host.docker.internal:8025}" \
   -v "$ROOT/web/static/collab.js:/collab.js:ro" \
+  -v "$ROOT/web/static/log.js:/log.js:ro" \
   -v "$ROOT/web/static/vendor:/vendor:ro" \
   -v "$ROOT/test/e2e/collab.e2e.mjs:/test.mjs:ro" \
   node:22-alpine node /test.mjs

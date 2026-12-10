@@ -1,23 +1,41 @@
 // HTTP client for the JSON API. Every endpoint URL lives here, so views
 // depend on intent (notes.share) rather than on routes and fetch details.
+import { log } from "/log.js";
 
+// ApiError carries the server's message, HTTP status, optional machine
+// code (e.g. "not_activated") and the request ID that server logs use.
 export class ApiError extends Error {
-  constructor(message, status) {
+  constructor(message, status, code, requestId) {
     super(message);
     this.status = status;
+    this.code = code;
+    this.requestId = requestId;
   }
 }
 
 async function request(method, path, body) {
-  const res = await fetch(path, {
-    method,
-    headers: body ? { "Content-Type": "application/json" } : {},
-    body: body ? JSON.stringify(body) : undefined,
-    credentials: "same-origin",
-  });
+  let res;
+  try {
+    res = await fetch(path, {
+      method,
+      headers: body ? { "Content-Type": "application/json" } : {},
+      body: body ? JSON.stringify(body) : undefined,
+      credentials: "same-origin",
+    });
+  } catch (err) {
+    log.warn(`${method} ${path}: network error`, err);
+    throw new ApiError("Can't reach the server. Check your connection and try again.", 0);
+  }
+  const requestId = res.headers.get("X-Request-Id");
   if (res.status === 204) return null;
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new ApiError(data.error || `Request failed (${res.status})`, res.status);
+  if (!res.ok) {
+    const err = new ApiError(data.error || `Request failed (${res.status})`, res.status, data.code, requestId);
+    if (res.status >= 500) log.error(`${method} ${path} failed`, { status: res.status, requestId });
+    else log.debug(`${method} ${path} rejected`, { status: res.status, code: data.code, requestId });
+    throw err;
+  }
+  log.debug(`${method} ${path}`, { status: res.status, requestId });
   return data;
 }
 
@@ -31,7 +49,7 @@ export const account = {
   forgotPassword: (email) => request("POST", "/api/auth/forgot", { email }),
   resetPassword: (token, password) => request("POST", "/api/auth/reset", { token, password }),
   verifyEmail: (token) => request("POST", "/api/auth/verify-email", { token }),
-  resendVerification: () => request("POST", "/api/me/email/verification", {}),
+  resendActivation: (username, password) => request("POST", "/api/auth/activation", { username, password }),
   changeEmail: (email, password) => request("PUT", "/api/me/email", { email, password }),
 };
 
@@ -41,7 +59,8 @@ export const notes = {
   get: (id) => request("GET", `/api/notes/${id}`),
   remove: (id) => request("DELETE", `/api/notes/${id}`),
   collaborators: (id) => request("GET", `/api/notes/${id}/collaborators`),
-  share: (id, username) => request("POST", `/api/notes/${id}/collaborators`, { username }),
+  share: (id, username, role) => request("POST", `/api/notes/${id}/collaborators`, { username, role }),
+  setRole: (id, userId, role) => request("PATCH", `/api/notes/${id}/collaborators/${userId}`, { role }),
   unshare: (id, userId) => request("DELETE", `/api/notes/${id}/collaborators/${userId}`),
 };
 

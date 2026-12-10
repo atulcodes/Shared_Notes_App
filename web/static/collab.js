@@ -2,20 +2,25 @@
 // Protocol (see internal/collab/hub.go):
 //   binary server->client: [type][seq u64 BE][payload]  type 1=snapshot 2=update 3=ack
 //   binary client->server: [2][yjs update]
-//   text  server->client:  {"type":"synced","seq"} | {"type":"presence","users":[...]}
-//   text  client->server:  {"type":"snapshot","seq","title","content","state":base64}
+//   text  server->client:  {"type":"synced","seq","canEdit"} | {"type":"presence","users":[...]}
+//                          | {"type":"access","canEdit"} (the owner changed this user's access)
+//   text  client->server:  {"type":"snapshot","seq","title","preview","state":base64}
+// View-only clients never send updates or snapshots (the server refuses them).
 import * as Y from "/vendor/yjs.mjs";
+import { log } from "/log.js";
 
 const MSG_SNAPSHOT = 1, MSG_UPDATE = 2, MSG_ACK = 3;
 const REMOTE = "remote", LOCAL = "local";
 const FLUSH_MS = 60;          // batch keystrokes into one update
 const SNAPSHOT_IDLE_MS = 2500; // compact after this much quiet
 const NO_RETRY = new Set([4003, 4009]);
+const PREVIEW_CHARS = 200; // the server keeps only this much text, for note lists
 
 export class NoteSession {
-  constructor(noteId, { onStatus, onPresence, onSynced, onFatal }) {
+  constructor(noteId, { canEdit = true, onStatus, onPresence, onSynced, onFatal, onAccess }) {
     this.noteId = noteId;
-    this.cb = { onStatus, onPresence, onSynced, onFatal };
+    this.canEdit = canEdit;
+    this.cb = { onStatus, onPresence, onSynced, onFatal, onAccess };
     this.doc = new Y.Doc();
     this.title = this.doc.getText("title");
     this.body = this.doc.getText("body");
@@ -32,6 +37,7 @@ export class NoteSession {
 
     this.doc.on("update", (update, origin) => {
       if (origin === REMOTE) return;
+      if (!this.canEdit) return log.warn("local change while view-only; not sent", { note: this.noteId });
       this.queue.push(update);
       this.dirtySinceSnapshot = true;
       this.scheduleFlush();
@@ -55,18 +61,21 @@ export class NoteSession {
     this.serverDoc = new Y.Doc();
     this.status();
 
+    log.debug("connecting", { note: this.noteId });
     ws.onmessage = (ev) => (typeof ev.data === "string" ? this.onText(JSON.parse(ev.data)) : this.onBinary(new Uint8Array(ev.data)));
     ws.onclose = (ev) => {
       if (this.ws !== ws) return;
       this.synced = false;
       if (this.closed) return;
       if (NO_RETRY.has(ev.code)) {
+        log.info("closed by server", { note: this.noteId, code: ev.code, reason: ev.reason });
         this.closed = true;
         this.cb.onFatal?.(ev.reason || "Disconnected");
         return;
       }
       this.status();
       const delay = Math.min(10000, 500 * 2 ** this.retry++) * (0.75 + Math.random() / 2);
+      log.info("connection lost; reconnecting", { note: this.noteId, code: ev.code, inMs: Math.round(delay) });
       this.reconnectTimer = setTimeout(() => this.connect(), delay);
     };
   }
@@ -89,12 +98,14 @@ export class NoteSession {
   onText(msg) {
     if (msg.type === "synced") {
       this.retry = 0;
+      if (typeof msg.canEdit === "boolean") this.setCanEdit(msg.canEdit);
+      log.debug("synced", { note: this.noteId, seq: msg.seq, canEdit: this.canEdit });
       if (msg.seq > this.seenSeq) this.seenSeq = msg.seq;
       // Send everything we have that the server lacks; this supersedes the queue.
       const missing = Y.encodeStateAsUpdate(this.doc, Y.encodeStateVector(this.serverDoc));
       this.serverDoc.destroy();
       this.serverDoc = null;
-      this.queue = missing.length > 2 ? [missing] : [];
+      this.queue = this.canEdit && missing.length > 2 ? [missing] : [];
       this.synced = true;
       this.flush();
       if (!this.everSynced) {
@@ -104,7 +115,18 @@ export class NoteSession {
       this.status();
     } else if (msg.type === "presence") {
       this.cb.onPresence?.(msg.users);
+    } else if (msg.type === "access") {
+      log.info("access changed", { note: this.noteId, canEdit: msg.canEdit });
+      this.setCanEdit(msg.canEdit);
+      this.status();
     }
+  }
+
+  setCanEdit(canEdit) {
+    if (canEdit === this.canEdit) return;
+    this.canEdit = canEdit;
+    if (!canEdit) this.queue = [];
+    this.cb.onAccess?.(canEdit);
   }
 
   scheduleFlush() {
@@ -132,14 +154,14 @@ export class NoteSession {
   }
 
   sendSnapshot() {
-    if (!this.synced || !this.dirtySinceSnapshot || this.inflight > 0 || this.queue.length > 0) return;
+    if (!this.canEdit || !this.synced || !this.dirtySinceSnapshot || this.inflight > 0 || this.queue.length > 0) return;
     if (this.seenSeq <= this.snapshotSeq) return;
     const state = Y.encodeStateAsUpdate(this.doc);
     this.ws.send(JSON.stringify({
       type: "snapshot",
       seq: this.seenSeq,
       title: this.title.toString(),
-      content: this.body.toString(),
+      preview: this.body.toString().slice(0, PREVIEW_CHARS),
       state: toBase64(state),
     }));
     this.snapshotSeq = this.seenSeq;
@@ -150,7 +172,8 @@ export class NoteSession {
     let s;
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN || !this.synced) {
       s = this.everSynced ? (this.queue.length ? "Offline · changes kept on this device" : "Reconnecting…") : "Connecting…";
-    } else if (this.queue.length || this.inflight) s = "Saving…";
+    } else if (!this.canEdit) s = "View only";
+    else if (this.queue.length || this.inflight) s = "Saving…";
     else s = "Saved";
     if (s !== this.lastStatus) {
       this.lastStatus = s;
@@ -196,7 +219,7 @@ export function bindText(ytext, el, undo) {
   const onCompStart = () => { composing = true; };
   const onCompEnd = () => { composing = false; pushLocal(); };
   const onKey = (e) => {
-    if (!(e.metaKey || e.ctrlKey) || e.key.toLowerCase() !== "z") return;
+    if (el.readOnly || !(e.metaKey || e.ctrlKey) || e.key.toLowerCase() !== "z") return;
     e.preventDefault();
     e.shiftKey ? undo.redo() : undo.undo();
   };

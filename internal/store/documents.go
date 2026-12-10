@@ -49,15 +49,15 @@ func (s *Store) AppendUpdate(ctx context.Context, noteID string, data []byte) (i
 // SaveSnapshot replaces the compacted state with one that includes every update
 // up to seq, and drops those updates. Stale snapshots (seq older than the
 // stored one) are ignored; returns whether it was applied.
-func (s *Store) SaveSnapshot(ctx context.Context, noteID string, seq int64, ydoc []byte, title, content string) (bool, error) {
+func (s *Store) SaveSnapshot(ctx context.Context, noteID string, seq int64, ydoc []byte, title, preview string) (bool, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return false, err
 	}
 	defer tx.Rollback(ctx)
 	tag, err := tx.Exec(ctx, `
-		UPDATE notes SET ydoc=$3, snapshot_seq=$2, title=$4, content=$5
-		WHERE id=$1 AND snapshot_seq <= $2`, noteID, seq, ydoc, title, content)
+		UPDATE notes SET ydoc=$3, snapshot_seq=$2, title=$4, preview=$5
+		WHERE id=$1 AND snapshot_seq <= $2`, noteID, seq, ydoc, title, preview)
 	if err != nil {
 		return false, err
 	}

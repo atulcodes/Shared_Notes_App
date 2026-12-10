@@ -41,7 +41,7 @@ const (
 
 // grants is the single source of truth for who may do what. Std and Premium
 // currently share the baseline abilities every signed-in user has (create
-// notes, edit notes shared with them); premium-only features get a
+// notes, view or edit notes shared with them); premium-only features get a
 // Permission and are granted here.
 var grants = map[UserType][]Permission{
 	Std:     {},

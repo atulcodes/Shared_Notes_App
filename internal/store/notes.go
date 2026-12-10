@@ -23,35 +23,32 @@ type NoteSummary struct {
 type NoteMeta struct {
 	ID        string    `json:"id"`
 	Title     string    `json:"title"`
-	Role      string    `json:"role"`
+	Role      string    `json:"role"`    // owner | editor | viewer | admin (access only through rbac.AccessAllNotes)
+	CanEdit   bool      `json:"canEdit"` // set by the notes service`
 	OwnerID   int64     `json:"ownerId"`
 	OwnerName string    `json:"ownerName"`
 	UpdatedAt time.Time `json:"updatedAt"`
 }
 
+// PreviewRunes is how much of a note's text is kept for list previews.
+const PreviewRunes = 200
+
 func (s *Store) CreateNote(ctx context.Context, id string, ownerID int64) error {
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, `INSERT INTO notes(id, owner_id) VALUES ($1,$2)`, id, ownerID); err != nil {
-		return err
-	}
-	if _, err := tx.Exec(ctx, `INSERT INTO note_access(note_id, user_id, role) VALUES ($1,$2,'owner')`, id, ownerID); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
+	_, err := s.pool.Exec(ctx, `INSERT INTO notes(id, owner_id) VALUES ($1,$2)`, id, ownerID)
+	return err
 }
 
 func (s *Store) ListNotes(ctx context.Context, userID int64) ([]NoteSummary, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT n.id::text, n.title, left(n.content, 160), a.role, o.name, n.updated_at,
-		       EXISTS(SELECT 1 FROM note_access x WHERE x.note_id = n.id AND x.role = 'editor')
-		FROM note_access a
-		JOIN notes n ON n.id = a.note_id
+		WITH mine AS (
+			SELECT id AS note_id, 'owner' AS role FROM notes WHERE owner_id = $1
+			UNION ALL
+			SELECT note_id, role FROM note_access WHERE user_id = $1)
+		SELECT n.id::text, n.title, n.preview, m.role, `+displayName("o")+`, n.updated_at,
+		       EXISTS(SELECT 1 FROM note_access x WHERE x.note_id = n.id)
+		FROM mine m
+		JOIN notes n ON n.id = m.note_id
 		JOIN users o ON o.id = n.owner_id
-		WHERE a.user_id = $1
 		ORDER BY n.updated_at DESC
 		LIMIT 500`, userID)
 	if err != nil {
@@ -76,11 +73,13 @@ func (s *Store) ListNotes(ctx context.Context, userID int64) ([]NoteSummary, err
 func (s *Store) NoteForUser(ctx context.Context, noteID string, u User) (NoteMeta, error) {
 	var m NoteMeta
 	err := s.pool.QueryRow(ctx, `
-		SELECT n.id::text, n.title, COALESCE(a.role, 'admin'), n.owner_id, o.name, n.updated_at
+		SELECT n.id::text, n.title,
+		       CASE WHEN n.owner_id = $2 THEN 'owner' ELSE COALESCE(a.role, 'admin') END,
+		       n.owner_id, `+displayName("o")+`, n.updated_at
 		FROM notes n
 		JOIN users o ON o.id = n.owner_id
 		LEFT JOIN note_access a ON a.note_id = n.id AND a.user_id = $2
-		WHERE n.id = $1 AND (a.user_id IS NOT NULL OR $3)`, noteID, u.ID, u.Can(rbac.AccessAllNotes)).
+		WHERE n.id = $1 AND (n.owner_id = $2 OR a.user_id IS NOT NULL OR $3)`, noteID, u.ID, u.Can(rbac.AccessAllNotes)).
 		Scan(&m.ID, &m.Title, &m.Role, &m.OwnerID, &m.OwnerName, &m.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return NoteMeta{}, ErrNotFound
@@ -90,8 +89,9 @@ func (s *Store) NoteForUser(ctx context.Context, noteID string, u User) (NoteMet
 
 func (s *Store) HasAccess(ctx context.Context, noteID string, userID int64) (bool, error) {
 	var ok bool
-	err := s.pool.QueryRow(ctx,
-		`SELECT EXISTS(SELECT 1 FROM note_access WHERE note_id=$1 AND user_id=$2)`, noteID, userID).Scan(&ok)
+	err := s.pool.QueryRow(ctx, `
+		SELECT EXISTS(SELECT 1 FROM notes WHERE id=$1 AND owner_id=$2)
+		    OR EXISTS(SELECT 1 FROM note_access WHERE note_id=$1 AND user_id=$2)`, noteID, userID).Scan(&ok)
 	return ok, err
 }
 
@@ -110,8 +110,13 @@ type Collaborator struct {
 
 func (s *Store) Collaborators(ctx context.Context, noteID string) ([]Collaborator, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT u.id, u.username, u.name, a.role FROM note_access a JOIN users u ON u.id = a.user_id
-		WHERE a.note_id = $1 ORDER BY (a.role = 'owner') DESC, a.created_at`, noteID)
+		SELECT id, username, name, role FROM (
+			SELECT u.id, u.username, `+displayName("u")+` AS name, 'owner' AS role, 0 AS ord, n.created_at
+			FROM notes n JOIN users u ON u.id = n.owner_id WHERE n.id = $1
+			UNION ALL
+			SELECT u.id, u.username, `+displayName("u")+`, a.role, 1, a.created_at
+			FROM note_access a JOIN users u ON u.id = a.user_id WHERE a.note_id = $1) people
+		ORDER BY ord, created_at`, noteID)
 	if err != nil {
 		return nil, err
 	}
@@ -127,10 +132,21 @@ func (s *Store) Collaborators(ctx context.Context, noteID string) ([]Collaborato
 	return out, rows.Err()
 }
 
-// AddCollaborator grants edit access to the user with the given username.
-func (s *Store) AddCollaborator(ctx context.Context, noteID, username string) (Collaborator, error) {
+// Note access roles. RoleOwner is derived from notes.owner_id; sharing
+// stores RoleEditor or RoleViewer in note_access.
+const (
+	RoleOwner  = "owner"
+	RoleEditor = "editor" // view and edit
+	RoleViewer = "viewer" // view only
+)
+
+// AddCollaborator grants role (RoleEditor or RoleViewer) to the active
+// user with the given username. Unactivated accounts are reported as
+// ErrNotFound, like unknown usernames.
+func (s *Store) AddCollaborator(ctx context.Context, noteID, username, role string) (Collaborator, error) {
 	var c Collaborator
-	err := s.pool.QueryRow(ctx, `SELECT id, username, name FROM users WHERE username=$1`, username).
+	err := s.pool.QueryRow(ctx,
+		`SELECT u.id, u.username, `+displayName("u")+` FROM users u WHERE u.username=$1 AND u.email_verified_at IS NOT NULL`, username).
 		Scan(&c.ID, &c.Username, &c.Name)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return c, ErrNotFound
@@ -138,23 +154,40 @@ func (s *Store) AddCollaborator(ctx context.Context, noteID, username string) (C
 	if err != nil {
 		return c, err
 	}
+	// The owner already has access, so isn't added as a collaborator.
 	tag, err := s.pool.Exec(ctx, `
-		INSERT INTO note_access(note_id, user_id, role) VALUES ($1,$2,'editor')
-		ON CONFLICT DO NOTHING`, noteID, c.ID)
+		INSERT INTO note_access(note_id, user_id, role)
+		SELECT $1, $2, $3 WHERE NOT EXISTS (SELECT 1 FROM notes WHERE id=$1 AND owner_id=$2)
+		ON CONFLICT DO NOTHING`, noteID, c.ID, role)
 	if err != nil {
 		return c, err
 	}
 	if tag.RowsAffected() == 0 {
 		return c, ErrAlreadyShared
 	}
-	c.Role = "editor"
+	c.Role = role
 	return c, nil
 }
 
-// RemoveCollaborator revokes an editor's access (the owner row cannot be removed).
+// SetCollaboratorRole changes a collaborator's role (the owner isn't one).
+func (s *Store) SetCollaboratorRole(ctx context.Context, noteID string, userID int64, role string) (Collaborator, error) {
+	var c Collaborator
+	err := s.pool.QueryRow(ctx, `
+		WITH a AS (
+			UPDATE note_access SET role=$3 WHERE note_id=$1 AND user_id=$2
+			RETURNING user_id, role)
+		SELECT u.id, u.username, `+displayName("u")+`, a.role FROM a JOIN users u ON u.id = a.user_id`,
+		noteID, userID, role).Scan(&c.ID, &c.Username, &c.Name, &c.Role)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return c, ErrNotFound
+	}
+	return c, err
+}
+
+// RemoveCollaborator revokes a collaborator's access (an owner can't be removed).
 func (s *Store) RemoveCollaborator(ctx context.Context, noteID string, userID int64) error {
 	tag, err := s.pool.Exec(ctx,
-		`DELETE FROM note_access WHERE note_id=$1 AND user_id=$2 AND role='editor'`, noteID, userID)
+		`DELETE FROM note_access WHERE note_id=$1 AND user_id=$2`, noteID, userID)
 	if err != nil {
 		return err
 	}

@@ -53,7 +53,7 @@ func (f *fakeLive) DisconnectUser(u int64, _ string) {
 
 type nopAudit struct{}
 
-func (nopAudit) Record(store.User, string, ...any) {}
+func (nopAudit) Record(context.Context, store.User, string, ...any) {}
 
 func newService() (*Service, *fakeStore, *fakeLive) {
 	st := &fakeStore{types: map[int64]rbac.UserType{1: rbac.Admin, 2: rbac.Std, 3: rbac.Admin}}

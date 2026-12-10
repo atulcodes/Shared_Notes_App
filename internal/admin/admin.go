@@ -37,7 +37,7 @@ type Live interface {
 }
 
 type Auditor interface {
-	Record(actor store.User, action string, kv ...any)
+	Record(ctx context.Context, actor store.User, action string, kv ...any)
 }
 
 type Service struct {
@@ -87,7 +87,7 @@ func (s *Service) SetUserType(ctx context.Context, actor store.User, target int6
 	if err != nil {
 		return u, err
 	}
-	s.Audit.Record(actor, "set_user_type", "user", target, "user_type", t)
+	s.Audit.Record(ctx, actor, "set_user_type", "user", target, "user_type", t)
 	if !t.Can(rbac.AccessAllNotes) {
 		for _, noteID := range s.Live.NotesWithUser(target) {
 			if has, err := s.Store.HasAccess(ctx, noteID, target); err == nil && !has {
@@ -113,7 +113,7 @@ func (s *Service) DeleteUser(ctx context.Context, actor store.User, target int64
 	if err != nil {
 		return err
 	}
-	s.Audit.Record(actor, "delete_user", "user", target, "deleted_notes", len(deletedNotes))
+	s.Audit.Record(ctx, actor, "delete_user", "user", target, "deleted_notes", len(deletedNotes))
 	for _, noteID := range deletedNotes {
 		s.Live.Kick(noteID, 0, "this note was deleted")
 	}

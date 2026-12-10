@@ -14,9 +14,12 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"sort"
 	"sync"
+	"sync/atomic"
 
+	"github.com/atulcodes/Shared_Notes_App/internal/logging"
 	"github.com/atulcodes/Shared_Notes_App/internal/store"
 )
 
@@ -33,6 +36,7 @@ var (
 	ErrNoteFull     = errors.New("too many people are editing this note right now")
 	ErrTooManyConns = errors.New("too many open tabs for this note")
 	ErrStaleSeq     = errors.New("snapshot sequence is ahead of the server")
+	ErrReadOnly     = errors.New("you can view this note but not edit it")
 )
 
 // Frame is one outgoing WebSocket message.
@@ -48,13 +52,20 @@ type Client struct {
 	Send    chan Frame    // buffered; the connection's writer drains it
 	Done    chan struct{} // closed by the hub when the client must disconnect
 
+	canEdit   atomic.Bool // false for viewers: their updates and snapshots are refused
 	closeOnce sync.Once
 	reason    string
 }
 
-func NewClient(u store.User) *Client {
-	return &Client{User: u, Send: make(chan Frame, 256), Done: make(chan struct{})}
+// NewClient creates a connection for u; canEdit is false for view-only access.
+func NewClient(u store.User, canEdit bool) *Client {
+	c := &Client{User: u, Send: make(chan Frame, 256), Done: make(chan struct{})}
+	c.canEdit.Store(canEdit)
+	return c
 }
+
+// CanEdit reports whether the client may currently change the note.
+func (c *Client) CanEdit() bool { return c.canEdit.Load() }
 
 // Reason explains why the hub disconnected the client (empty if it didn't).
 func (c *Client) Reason() string { return c.reason }
@@ -76,20 +87,22 @@ func (c *Client) enqueue(f Frame) {
 type Store interface {
 	LoadDoc(ctx context.Context, noteID string) ([]byte, int64, []store.Update, error)
 	AppendUpdate(ctx context.Context, noteID string, data []byte) (int64, error)
-	SaveSnapshot(ctx context.Context, noteID string, seq int64, ydoc []byte, title, content string) (bool, error)
+	SaveSnapshot(ctx context.Context, noteID string, seq int64, ydoc []byte, title, preview string) (bool, error)
 }
 
 // Manager owns one Hub per note that currently has connected clients.
 type Manager struct {
 	store      Store
 	maxEditors int
+	log        *slog.Logger
 
 	mu   sync.Mutex
 	hubs map[string]*Hub
 }
 
-func NewManager(s Store, maxEditors int) *Manager {
-	return &Manager{store: s, maxEditors: maxEditors, hubs: map[string]*Hub{}}
+// NewManager creates the manager; log may be nil (discard).
+func NewManager(s Store, maxEditors int, log *slog.Logger) *Manager {
+	return &Manager{store: s, maxEditors: maxEditors, log: logging.Or(log), hubs: map[string]*Hub{}}
 }
 
 // Hub serialises all edits of one note. Holding mu while writing to the DB
@@ -116,6 +129,7 @@ func (m *Manager) Join(ctx context.Context, noteID string, c *Client) (*Hub, err
 		if h == nil {
 			h = &Hub{noteID: noteID, m: m, clients: map[*Client]struct{}{}}
 			m.hubs[noteID] = h
+			m.log.DebugContext(ctx, "note opened for live editing", "note", noteID)
 		}
 		m.mu.Unlock()
 
@@ -143,9 +157,11 @@ func (h *Hub) joinLocked(ctx context.Context, c *Client) error {
 		}
 	}
 	if !users[c.User.ID] && len(users) >= h.m.maxEditors {
+		h.m.log.InfoContext(ctx, "join refused: note full", "note", h.noteID, "people", len(users))
 		return ErrNoteFull
 	}
 	if conns >= maxConnsPerUser {
+		h.m.log.InfoContext(ctx, "join refused: too many tabs", "note", h.noteID)
 		return ErrTooManyConns
 	}
 	if !h.loaded {
@@ -158,6 +174,7 @@ func (h *Hub) joinLocked(ctx context.Context, c *Client) error {
 			h.lastSeq = ups[n-1].Seq
 		}
 		h.loaded = true
+		h.m.log.DebugContext(ctx, "note loaded", "note", h.noteID, "snapshot_seq", snapSeq, "pending_updates", len(ups))
 	}
 
 	// The initial sync is captured under h.mu before the client becomes
@@ -170,9 +187,10 @@ func (h *Hub) joinLocked(ctx context.Context, c *Client) error {
 	for _, u := range h.updates {
 		initial = append(initial, binFrame(MsgUpdate, u.Seq, u.Data))
 	}
-	c.Initial = append(initial, jsonFrame(map[string]any{"type": "synced", "seq": h.lastSeq}))
+	c.Initial = append(initial, jsonFrame(map[string]any{"type": "synced", "seq": h.lastSeq, "canEdit": c.CanEdit()}))
 	h.clients[c] = struct{}{}
 	h.broadcastPresenceLocked()
+	h.m.log.DebugContext(ctx, "joined note", "note", h.noteID, "can_edit", c.CanEdit(), "connections", len(h.clients))
 	return nil
 }
 
@@ -185,6 +203,7 @@ func (h *Hub) Leave(c *Client) {
 	}
 	delete(h.clients, c)
 	empty := len(h.clients) == 0
+	h.m.log.Debug("left note", "note", h.noteID, "user_id", c.User.ID, "connections", len(h.clients))
 	if !empty {
 		h.broadcastPresenceLocked()
 	}
@@ -204,15 +223,20 @@ func (m *Manager) release(h *Hub) {
 		if m.hubs[h.noteID] == h {
 			delete(m.hubs, h.noteID)
 		}
+		m.log.Debug("note closed (nobody connected)", "note", h.noteID)
 	}
 }
 
-// ApplyUpdate persists a client's Yjs update, acks it and relays it to everyone else.
+// ApplyUpdate persists a client's Yjs update, acks it and relays it to
+// everyone else. Updates from view-only clients are refused (ErrReadOnly).
 func (h *Hub) ApplyUpdate(ctx context.Context, from *Client, data []byte) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if _, ok := h.clients[from]; !ok {
 		return errors.New("not joined")
+	}
+	if !from.CanEdit() {
+		return ErrReadOnly
 	}
 	seq, err := h.m.store.AppendUpdate(ctx, h.noteID, data)
 	if err != nil {
@@ -231,22 +255,27 @@ func (h *Hub) ApplyUpdate(ctx context.Context, from *Client, data []byte) error 
 }
 
 // ApplySnapshot stores a client-produced compaction covering updates <= seq.
-func (h *Hub) ApplySnapshot(ctx context.Context, seq int64, ydoc []byte, title, content string) error {
+// Only clients that can edit may replace the stored state.
+func (h *Hub) ApplySnapshot(ctx context.Context, from *Client, seq int64, ydoc []byte, title, preview string) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if !from.CanEdit() {
+		return ErrReadOnly
+	}
 	if seq > h.lastSeq {
 		return ErrStaleSeq
 	}
 	if seq < h.snapshotSeq {
 		return nil // an older snapshot than what we have; ignore
 	}
-	applied, err := h.m.store.SaveSnapshot(ctx, h.noteID, seq, ydoc, title, content)
+	applied, err := h.m.store.SaveSnapshot(ctx, h.noteID, seq, ydoc, title, preview)
 	if err != nil || !applied {
 		return err
 	}
 	h.snapshot, h.snapshotSeq = ydoc, seq
 	i := sort.Search(len(h.updates), func(i int) bool { return h.updates[i].Seq > seq })
 	h.updates = append([]store.Update(nil), h.updates[i:]...)
+	h.m.log.DebugContext(ctx, "snapshot saved", "note", h.noteID, "seq", seq, "bytes", len(ydoc), "pending_updates", len(h.updates))
 	return nil
 }
 
@@ -284,11 +313,37 @@ func (m *Manager) Kick(noteID string, userID int64, reason string) {
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	n := 0
 	for cl := range h.clients {
 		if userID == 0 || cl.User.ID == userID {
 			cl.kick(reason)
+			n++
 		}
 	}
+	if n > 0 {
+		m.log.Info("disconnected from note", "note", noteID, "user_id", userID, "connections", n, "reason", reason)
+	}
+}
+
+// SetCanEdit switches a user's open connections to a note between editing
+// and view-only, and tells their clients so the editor updates in place.
+func (m *Manager) SetCanEdit(noteID string, userID int64, canEdit bool) {
+	m.mu.Lock()
+	h := m.hubs[noteID]
+	m.mu.Unlock()
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	f := jsonFrame(map[string]any{"type": "access", "canEdit": canEdit})
+	for cl := range h.clients {
+		if cl.User.ID == userID {
+			cl.canEdit.Store(canEdit)
+			cl.enqueue(f)
+		}
+	}
+	m.log.Info("live access changed", "note", noteID, "user_id", userID, "can_edit", canEdit)
 }
 
 // NotesWithUser lists the notes the user currently has a live connection to.

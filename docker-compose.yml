@@ -27,6 +27,9 @@ services:
       SMTP_HOST: mailpit
       SMTP_PORT: "1025"
       MAIL_FROM: Shared Notes <no-reply@notes.local>
+      # Logs: docker compose logs -f app. Use LOG_LEVEL=debug for detail.
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      LOG_FORMAT: ${LOG_FORMAT:-text}
     ports:
       - "8080:8080"
     depends_on:

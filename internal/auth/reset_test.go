@@ -57,7 +57,7 @@ func (f *fakeLive) DisconnectUser(id int64, _ string) { f.disconnected = append(
 
 type nopAudit struct{}
 
-func (nopAudit) Record(store.User, string, ...any) {}
+func (nopAudit) Record(context.Context, store.User, string, ...any) {}
 
 type fakeSender struct{ sent []mail.Message }
 

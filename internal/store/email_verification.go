@@ -11,8 +11,10 @@ import (
 // verifyCooldown limits verification emails per account (anti email-bombing).
 const verifyCooldown = time.Minute
 
-// CreateEmailVerification stores a token that verifies email for the user.
-// Earlier tokens stay valid until they expire, so an older email still works.
+// CreateEmailVerification stores a token that verifies email for the user:
+// activating the account, or (for an active account) changing its email.
+// Earlier links for the same email stay valid until they expire; links for
+// any other email (an earlier change request) stop working.
 // Returns ErrTooSoon if one was created within the cooldown.
 func (s *Store) CreateEmailVerification(ctx context.Context, userID int64, email string, tokenHash []byte, expires time.Time) error {
 	tx, err := s.pool.Begin(ctx)
@@ -32,6 +34,9 @@ func (s *Store) CreateEmailVerification(ctx context.Context, userID int64, email
 	if recent {
 		return ErrTooSoon
 	}
+	if _, err := tx.Exec(ctx, `DELETE FROM email_verifications WHERE user_id=$1 AND email <> $2`, userID, email); err != nil {
+		return err
+	}
 	if _, err := tx.Exec(ctx, `INSERT INTO email_verifications(token_hash, user_id, email, expires_at) VALUES ($1,$2,$3,$4)`,
 		tokenHash, userID, email, expires); err != nil {
 		return err
@@ -39,50 +44,56 @@ func (s *Store) CreateEmailVerification(ctx context.Context, userID int64, email
 	return tx.Commit(ctx)
 }
 
-// ConsumeEmailVerification marks the user's email verified using a valid,
-// unexpired token for their current email, and invalidates their other
-// tokens. Returns ErrNotFound for an unknown or expired token (or one sent
-// to an email the user has since changed), and ErrEmailTaken if another
-// account already verified this email.
-func (s *Store) ConsumeEmailVerification(ctx context.Context, tokenHash []byte) (User, error) {
+// Verified is the result of consuming a verification token.
+type Verified struct {
+	User      User
+	Activated bool // this verification activated the account (else: email changed or re-verified)
+}
+
+// ConsumeEmailVerification sets the user's email to the one the token was
+// sent to and marks it verified, which activates a new account or completes
+// an email change. All the user's tokens are then invalidated. Returns
+// ErrNotFound for an unknown or expired token, and ErrEmailTaken if another
+// account already verified that email.
+func (s *Store) ConsumeEmailVerification(ctx context.Context, tokenHash []byte) (Verified, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
-		return User{}, err
+		return Verified{}, err
 	}
 	defer tx.Rollback(ctx)
 	var userID int64
 	var email string
+	var wasActive bool
 	err = tx.QueryRow(ctx, `
-		SELECT user_id, email FROM email_verifications
-		WHERE token_hash=$1 AND expires_at > now()
-		FOR UPDATE`, tokenHash).Scan(&userID, &email)
+		SELECT v.user_id, v.email, u.email_verified_at IS NOT NULL
+		FROM email_verifications v JOIN users u ON u.id = v.user_id
+		WHERE v.token_hash=$1 AND v.expires_at > now()
+		FOR UPDATE`, tokenHash).Scan(&userID, &email, &wasActive)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return User{}, ErrNotFound
+		return Verified{}, ErrNotFound
 	}
 	if err != nil {
-		return User{}, err
+		return Verified{}, err
 	}
-	var u User
+	var v Verified
 	err = scanUser(tx.QueryRow(ctx, `
-		UPDATE users AS u SET email_verified_at = coalesce(u.email_verified_at, now())
-		WHERE id=$1 AND email=$2
-		RETURNING `+userCols, userID, email), &u)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return User{}, ErrNotFound
-	}
+		UPDATE users AS u SET email = $2, email_verified_at = now()
+		WHERE id=$1
+		RETURNING `+userCols, userID, email), &v.User)
 	if uniqueConstraint(err) == "users_verified_email_key" {
-		return User{}, ErrEmailTaken
+		return Verified{}, ErrEmailTaken
 	}
 	if err != nil {
-		return User{}, err
+		return Verified{}, err
 	}
 	if _, err := tx.Exec(ctx, `DELETE FROM email_verifications WHERE user_id=$1`, userID); err != nil {
-		return User{}, err
+		return Verified{}, err
 	}
-	return u, tx.Commit(ctx)
+	v.Activated = !wasActive
+	return v, tx.Commit(ctx)
 }
 
-func (s *Store) DeleteExpiredEmailVerifications(ctx context.Context) error {
-	_, err := s.pool.Exec(ctx, `DELETE FROM email_verifications WHERE expires_at <= now()`)
-	return err
+func (s *Store) DeleteExpiredEmailVerifications(ctx context.Context) (int64, error) {
+	tag, err := s.pool.Exec(ctx, `DELETE FROM email_verifications WHERE expires_at <= now()`)
+	return tag.RowsAffected(), err
 }

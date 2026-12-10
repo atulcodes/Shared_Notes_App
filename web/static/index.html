@@ -27,13 +27,14 @@
           <label data-ref="emailRow" hidden>Email
             <input name="email" type="email" autocomplete="email" maxlength="254" aria-describedby="email-hint">
           </label>
-          <p class="hint" id="email-hint" data-ref="emailHint" hidden>Private. We'll send a link to verify it; it's only used to recover your account.</p>
+          <p class="hint" id="email-hint" data-ref="emailHint" hidden>Private. We'll email you a link to activate your account; after that it's only used to recover it.</p>
           <label data-ref="passwordRow">Password
             <input name="password" type="password" autocomplete="current-password" maxlength="72">
           </label>
           <a class="forgot" data-ref="forgotLink" href="#/forgot">Forgot password?</a>
           <p class="error" data-ref="error" hidden></p>
-          <p class="notice" data-ref="notice" hidden></p>
+          <button type="button" class="btn block" data-ref="resend" hidden>Send a new activation link</button>
+          <p class="notice" data-ref="notice" role="status" hidden></p>
           <button class="btn primary block" data-ref="submit">Sign in</button>
         </form>
         <p class="switch muted"><span data-ref="switchText"></span> <a data-ref="switchLink"></a></p>
@@ -51,14 +52,7 @@
         <input class="search" data-ref="search" type="search" placeholder="Search" aria-label="Search notes">
         <nav class="note-list" data-ref="list"></nav>
         <a class="admin-link" data-ref="adminLink" href="#/admin" hidden>Admin</a>
-        <div class="verify-bar" data-ref="verifyBar" hidden>
-          <p>Verify your email so you can recover your account if you forget your password.<strong data-ref="verifyEmail"></strong></p>
-          <div class="verify-actions">
-            <button class="btn small" data-ref="resend">Resend link</button>
-            <button class="btn ghost small" data-ref="changeEmail">Change email</button>
-          </div>
-          <p class="verify-msg" data-ref="verifyMsg" role="status" hidden></p>
-        </div>
+        <button class="account-link" data-ref="changeEmail" title="The email used to recover your account">Change email</button>
         <div class="sidebar-foot">
           <span class="avatar" data-ref="meAvatar"></span>
           <span class="me" data-ref="meName"></span>
@@ -120,6 +114,10 @@
       </form>
       <form class="share-form" data-ref="form" hidden>
         <input name="username" placeholder="Username" required autocapitalize="none" spellcheck="false" aria-label="Username to share with">
+        <select name="role" class="role-select" aria-label="Access">
+          <option value="editor">Can edit</option>
+          <option value="viewer">Can view</option>
+        </select>
         <button class="btn primary">Invite</button>
       </form>
       <p class="error" data-ref="error" hidden></p>
@@ -141,10 +139,11 @@
         <label>Current password
           <input name="password" type="password" autocomplete="current-password" maxlength="72" required>
         </label>
-        <p class="muted small">We'll send a verification link to the new address.</p>
+        <p class="muted small" data-ref="current"></p>
         <p class="error" data-ref="error" hidden></p>
-        <button class="btn primary block" data-ref="submit">Save and send link</button>
+        <button class="btn primary block" data-ref="submit">Send confirmation link</button>
       </form>
+      <p class="notice" data-ref="notice" role="status" hidden></p>
     </dialog>
   </template>
 </body>

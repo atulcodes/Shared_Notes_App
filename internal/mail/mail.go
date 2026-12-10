@@ -64,14 +64,16 @@ func build(from string, m Message, now time.Time) ([]byte, error) {
 	return b.Bytes(), nil
 }
 
-// LogSender writes messages to the log instead of sending them. Only for
-// development: the log then contains password reset links.
+// LogSender logs messages instead of sending them. Only for development:
+// a Warn line records that an email was dropped, and the recipient and body
+// (which contain sign-in links) are logged only at Debug level, so they
+// never reach production logs at the default level.
 type LogSender struct {
 	Log *slog.Logger
 }
 
-func (l LogSender) Send(_ context.Context, m Message) error {
-	l.Log.Warn("email not sent (SMTP not configured); logging it instead",
-		"to", m.To, "subject", m.Subject, "text", m.Text)
+func (l LogSender) Send(ctx context.Context, m Message) error {
+	l.Log.WarnContext(ctx, "email not sent (SMTP not configured)", "subject", m.Subject)
+	l.Log.DebugContext(ctx, "unsent email", "to", m.To, "text", m.Text)
 	return nil
 }

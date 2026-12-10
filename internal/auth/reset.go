@@ -4,11 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/url"
 	"time"
 
 	"github.com/atulcodes/Shared_Notes_App/internal/apperr"
-
+	"github.com/atulcodes/Shared_Notes_App/internal/logging"
 	"github.com/atulcodes/Shared_Notes_App/internal/mail"
 	"github.com/atulcodes/Shared_Notes_App/internal/store"
 )
@@ -30,7 +31,7 @@ type Disconnector interface {
 
 // Auditor records security-relevant actions.
 type Auditor interface {
-	Record(actor store.User, action string, kv ...any)
+	Record(ctx context.Context, actor store.User, action string, kv ...any)
 }
 
 // PasswordResetter implements "forgot password": emailing a single-use,
@@ -40,10 +41,13 @@ type PasswordResetter struct {
 	Mail    mail.Sender
 	Live    Disconnector
 	Audit   Auditor
+	Log     *slog.Logger
 	BaseURL string        // public URL of the app, e.g. https://notes.example.com
 	TTL     time.Duration // link lifetime
 	Now     func() time.Time
 }
+
+func (p *PasswordResetter) log() *slog.Logger { return logging.Or(p.Log) }
 
 func (p *PasswordResetter) now() time.Time {
 	if p.Now != nil {
@@ -60,6 +64,7 @@ func (p *PasswordResetter) now() time.Time {
 func (p *PasswordResetter) RequestReset(ctx context.Context, email string) error {
 	u, err := p.Store.UserByVerifiedEmail(ctx, NormalizeEmail(email))
 	if errors.Is(err, store.ErrNotFound) {
+		p.log().InfoContext(ctx, "password reset requested for an email no account has verified")
 		return nil
 	}
 	if err != nil {
@@ -71,6 +76,7 @@ func (p *PasswordResetter) RequestReset(ctx context.Context, email string) error
 	}
 	err = p.Store.CreatePasswordReset(ctx, u.ID, hashToken(token), p.now().Add(p.TTL))
 	if errors.Is(err, store.ErrTooSoon) {
+		p.log().InfoContext(ctx, "password reset email throttled", "user_id", u.ID)
 		return nil
 	}
 	if err != nil {
@@ -79,7 +85,7 @@ func (p *PasswordResetter) RequestReset(ctx context.Context, email string) error
 	// The token travels in the URL fragment, which browsers never send to
 	// servers, so it doesn't end up in access logs.
 	link := fmt.Sprintf("%s/#/reset?token=%s", p.BaseURL, url.QueryEscape(token))
-	return p.Mail.Send(ctx, mail.Message{
+	err = p.Mail.Send(ctx, mail.Message{
 		To:      u.Email,
 		Subject: "Reset your Shared Notes password",
 		Text: fmt.Sprintf(`Hi %s,
@@ -93,6 +99,11 @@ Set a new password with this link. It works once and expires in %d minutes:
 If you didn't ask for this, you can ignore this email; your password won't change.
 `, u.Name, u.Username, int(p.TTL.Minutes()), link),
 	})
+	if err != nil {
+		return fmt.Errorf("send password reset email: %w", err)
+	}
+	p.log().InfoContext(ctx, "password reset email sent", "user_id", u.ID)
+	return nil
 }
 
 // Reset sets a new password using a token from RequestReset. On success the
@@ -110,12 +121,13 @@ func (p *PasswordResetter) Reset(ctx context.Context, token, newPassword string)
 	}
 	u, err := p.Store.ConsumePasswordReset(ctx, hashToken(token), hash)
 	if errors.Is(err, store.ErrNotFound) {
+		p.log().InfoContext(ctx, "password reset link invalid or expired")
 		return store.User{}, ErrInvalidResetToken
 	}
 	if err != nil {
 		return u, err
 	}
-	p.Audit.Record(u, "reset_password")
+	p.Audit.Record(ctx, u, "reset_password")
 	p.Live.DisconnectUser(u.ID, "your password was changed; please sign in again")
 	return u, nil
 }

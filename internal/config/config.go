@@ -22,11 +22,17 @@ type Config struct {
 	AuthRatePerMin    int      // login/register attempts per minute per IP
 	AdminEmails       []string // users who verify these emails are made admins (lower-case)
 
-	BaseURL        string        // public URL of the app, used in emailed links
-	ResetTTL       time.Duration // password reset link lifetime
-	VerifyTTL      time.Duration // email verification link lifetime
+	BaseURL   string        // public URL of the app, used in emailed links
+	ResetTTL  time.Duration // password reset link lifetime
+	VerifyTTL time.Duration // email verification (activation) link lifetime
+	// UnactivatedTTL: accounts that never verified their email (and own no
+	// notes) are deleted after this, which frees their username.
+	UnactivatedTTL time.Duration
 	SMTP           SMTPConfig
 	AllowedOrigins []string // extra origins allowed for WebSocket connections
+
+	LogLevel  string // debug | info | warn | error
+	LogFormat string // json | text
 }
 
 // SMTPConfig configures outgoing email. Empty Host means "don't send; log".
@@ -51,6 +57,9 @@ func Load() (Config, error) {
 		BaseURL:           strings.TrimRight(env("APP_BASE_URL", "http://localhost:8080"), "/"),
 		ResetTTL:          time.Duration(envInt("PASSWORD_RESET_TTL_MINUTES", 30)) * time.Minute,
 		VerifyTTL:         time.Duration(envInt("EMAIL_VERIFY_TTL_HOURS", 24)) * time.Hour,
+		UnactivatedTTL:    time.Duration(envInt("UNACTIVATED_ACCOUNT_TTL_DAYS", 7)) * 24 * time.Hour,
+		LogLevel:          env("LOG_LEVEL", "info"),
+		LogFormat:         env("LOG_FORMAT", "json"),
 		SMTP: SMTPConfig{
 			Host:     os.Getenv("SMTP_HOST"),
 			Port:     envInt("SMTP_PORT", 587),
@@ -72,6 +81,9 @@ func Load() (Config, error) {
 	}
 	if _, err := mail.ParseAddress(c.SMTP.From); err != nil {
 		return c, fmt.Errorf("MAIL_FROM is not a valid address: %w", err)
+	}
+	if c.UnactivatedTTL < c.VerifyTTL {
+		return c, fmt.Errorf("UNACTIVATED_ACCOUNT_TTL_DAYS must cover at least EMAIL_VERIFY_TTL_HOURS")
 	}
 	if c.MaxEditorsPerNote < 1 {
 		return c, fmt.Errorf("MAX_EDITORS_PER_NOTE must be >= 1")

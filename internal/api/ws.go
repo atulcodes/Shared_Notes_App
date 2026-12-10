@@ -25,7 +25,6 @@ const (
 const (
 	maxMessageBytes = 4 << 20
 	maxTitleRunes   = 200
-	maxContentBytes = 1 << 20
 	pingInterval    = 25 * time.Second
 	writeTimeout    = 10 * time.Second
 )
@@ -34,8 +33,8 @@ type snapshotMsg struct {
 	Type    string `json:"type"`
 	Seq     int64  `json:"seq"`
 	Title   string `json:"title"`
-	Content string `json:"content"`
-	State   string `json:"state"` // base64 Yjs state
+	Preview string `json:"preview"` // start of the body, for note lists
+	State   string `json:"state"`   // base64 Yjs state
 }
 
 func (s *Server) collabSocket(w http.ResponseWriter, r *http.Request, u store.User) {
@@ -51,22 +50,25 @@ func (s *Server) collabSocket(w http.ResponseWriter, r *http.Request, u store.Us
 	conn.SetReadLimit(maxMessageBytes)
 	defer conn.CloseNow()
 
-	ctx, cancel := context.WithCancel(context.Background())
+	// Outlives the HTTP request but keeps its log attributes (request_id, user_id).
+	ctx, cancel := context.WithCancel(context.WithoutCancel(r.Context()))
 	defer cancel()
 
-	client := collab.NewClient(u)
-	hub, err := s.Live.Join(r.Context(), m.ID, client)
+	client := collab.NewClient(u, m.CanEdit)
+	hub, err := s.Live.Join(ctx, m.ID, client)
 	if err != nil {
 		code := websocket.StatusInternalError
 		if errors.Is(err, collab.ErrNoteFull) || errors.Is(err, collab.ErrTooManyConns) {
 			code = closeFull
 		} else {
-			s.Log.Error("join note", "note", m.ID, "err", err)
+			s.Log.ErrorContext(ctx, "join note failed", "note", m.ID, "err", err)
 		}
 		conn.Close(code, err.Error())
 		return
 	}
 	defer hub.Leave(client)
+	s.Log.InfoContext(ctx, "live connection opened", "note", m.ID, "can_edit", m.CanEdit)
+	defer s.Log.InfoContext(ctx, "live connection closed", "note", m.ID)
 
 	writerDone := make(chan struct{})
 	go func() {
@@ -129,30 +131,38 @@ func (s *Server) readLoop(ctx context.Context, conn *websocket.Conn, hub *collab
 		switch typ {
 		case websocket.MessageBinary:
 			if len(data) < 2 || data[0] != collab.MsgUpdate {
+				s.Log.InfoContext(ctx, "bad frame; closing", "note", noteID)
 				conn.Close(websocket.StatusUnsupportedData, "bad frame")
 				return
 			}
-			if err := hub.ApplyUpdate(ctx, c, data[1:]); err != nil {
-				s.Log.Error("apply update", "note", noteID, "err", err)
+			if err := hub.ApplyUpdate(ctx, c, data[1:]); errors.Is(err, collab.ErrReadOnly) {
+				// Only a stale or tampered client sends edits it may not make.
+				s.Log.InfoContext(ctx, "edit refused: view-only access", "note", noteID)
+				conn.Close(closeForbidden, "You can view this note but not edit it. Reopen it to see the latest version.")
+				return
+			} else if err != nil {
+				s.Log.ErrorContext(ctx, "apply update failed", "note", noteID, "err", err)
 				conn.Close(websocket.StatusInternalError, "could not save change")
 				return
 			}
 		case websocket.MessageText:
 			var msg snapshotMsg
 			if json.Unmarshal(data, &msg) != nil || msg.Type != "snapshot" {
+				s.Log.DebugContext(ctx, "unknown text frame ignored", "note", noteID)
 				continue
 			}
 			state, err := base64.StdEncoding.DecodeString(msg.State)
 			if err != nil || len(state) == 0 || msg.Seq < 0 {
+				s.Log.DebugContext(ctx, "malformed snapshot ignored", "note", noteID)
 				continue
 			}
 			title := truncateRunes(msg.Title, maxTitleRunes)
-			content := msg.Content
-			if len(content) > maxContentBytes {
-				content = truncateRunes(content[:maxContentBytes], maxContentBytes)
-			}
-			if err := hub.ApplySnapshot(ctx, msg.Seq, state, title, content); err != nil && !errors.Is(err, collab.ErrStaleSeq) {
-				s.Log.Error("apply snapshot", "note", noteID, "err", err)
+			preview := truncateRunes(msg.Preview, store.PreviewRunes)
+			switch err := hub.ApplySnapshot(ctx, c, msg.Seq, state, title, preview); {
+			case errors.Is(err, collab.ErrStaleSeq), errors.Is(err, collab.ErrReadOnly):
+				s.Log.DebugContext(ctx, "snapshot ignored", "note", noteID, "reason", err)
+			case err != nil:
+				s.Log.ErrorContext(ctx, "apply snapshot failed", "note", noteID, "err", err)
 			}
 		}
 	}

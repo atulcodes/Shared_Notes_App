@@ -59,7 +59,7 @@ func (f *fakeStore) SaveSnapshot(ctx context.Context, id string, seq int64, ydoc
 }
 
 func newTestManager(fs *fakeStore, max int) *Manager {
-	return NewManager(fs, max)
+	return NewManager(fs, max, nil)
 }
 
 func user(id int64) store.User { return store.User{ID: id, Name: fmt.Sprintf("u%d", id)} }
@@ -81,7 +81,7 @@ func drain(c *Client) (out [][2]int64) {
 func TestUpdatesAreAckedAndBroadcastInOrder(t *testing.T) {
 	ctx := context.Background()
 	m := newTestManager(&fakeStore{}, 10)
-	a, b := NewClient(user(1)), NewClient(user(2))
+	a, b := NewClient(user(1), true), NewClient(user(2), true)
 	ha, err := m.Join(ctx, "n", a)
 	if err != nil {
 		t.Fatal(err)
@@ -114,7 +114,7 @@ func TestJoinSendsSnapshotThenPendingUpdatesThenSynced(t *testing.T) {
 	fs := &fakeStore{snap: []byte("S"), snapSeq: 5, seq: 7,
 		updates: []store.Update{{Seq: 6, Data: []byte("a")}, {Seq: 7, Data: []byte("b")}}}
 	m := newTestManager(fs, 10)
-	c := NewClient(user(1))
+	c := NewClient(user(1), true)
 	if _, err := m.Join(ctx, "n", c); err != nil {
 		t.Fatal(err)
 	}
@@ -138,19 +138,19 @@ func TestEditorLimit(t *testing.T) {
 	ctx := context.Background()
 	m := newTestManager(&fakeStore{}, 10)
 	for i := int64(1); i <= 10; i++ {
-		if _, err := m.Join(ctx, "n", NewClient(user(i))); err != nil {
+		if _, err := m.Join(ctx, "n", NewClient(user(i), true)); err != nil {
 			t.Fatalf("user %d: %v", i, err)
 		}
 	}
-	if _, err := m.Join(ctx, "n", NewClient(user(11))); !errors.Is(err, ErrNoteFull) {
+	if _, err := m.Join(ctx, "n", NewClient(user(11), true)); !errors.Is(err, ErrNoteFull) {
 		t.Fatalf("11th distinct user should be rejected, got %v", err)
 	}
 	// A second tab of someone already editing is fine.
-	if _, err := m.Join(ctx, "n", NewClient(user(3))); err != nil {
+	if _, err := m.Join(ctx, "n", NewClient(user(3), true)); err != nil {
 		t.Fatalf("second tab: %v", err)
 	}
 	// Other notes are unaffected.
-	if _, err := m.Join(ctx, "other", NewClient(user(11))); err != nil {
+	if _, err := m.Join(ctx, "other", NewClient(user(11), true)); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -159,21 +159,21 @@ func TestSnapshotCompactsCoveredUpdates(t *testing.T) {
 	ctx := context.Background()
 	fs := &fakeStore{}
 	m := newTestManager(fs, 10)
-	c := NewClient(user(1))
+	c := NewClient(user(1), true)
 	h, _ := m.Join(ctx, "n", c)
 	for i := 0; i < 5; i++ {
 		h.ApplyUpdate(ctx, c, []byte{byte(i)})
 	}
-	if err := h.ApplySnapshot(ctx, 3, []byte("state"), "t", "c"); err != nil {
+	if err := h.ApplySnapshot(ctx, c, 3, []byte("state"), "t", "c"); err != nil {
 		t.Fatal(err)
 	}
 	if h.PendingUpdates() != 2 || len(fs.updates) != 2 || fs.snapSeq != 3 {
 		t.Fatalf("expected updates 4,5 to remain; hub=%d store=%d snapSeq=%d", h.PendingUpdates(), len(fs.updates), fs.snapSeq)
 	}
-	if err := h.ApplySnapshot(ctx, 99, []byte("x"), "", ""); !errors.Is(err, ErrStaleSeq) {
+	if err := h.ApplySnapshot(ctx, c, 99, []byte("x"), "", ""); !errors.Is(err, ErrStaleSeq) {
 		t.Fatalf("snapshot beyond last seq must be rejected, got %v", err)
 	}
-	if err := h.ApplySnapshot(ctx, 1, []byte("old"), "", ""); err != nil || string(fs.snap) != "state" {
+	if err := h.ApplySnapshot(ctx, c, 1, []byte("old"), "", ""); err != nil || string(fs.snap) != "state" {
 		t.Fatal("older snapshot must be ignored")
 	}
 }
@@ -181,7 +181,7 @@ func TestSnapshotCompactsCoveredUpdates(t *testing.T) {
 func TestHubReleasedWhenLastClientLeaves(t *testing.T) {
 	ctx := context.Background()
 	m := newTestManager(&fakeStore{}, 10)
-	a, b := NewClient(user(1)), NewClient(user(2))
+	a, b := NewClient(user(1), true), NewClient(user(2), true)
 	h, _ := m.Join(ctx, "n", a)
 	m.Join(ctx, "n", b)
 	h.Leave(a)
@@ -192,7 +192,7 @@ func TestHubReleasedWhenLastClientLeaves(t *testing.T) {
 	if m.ActiveHubs() != 0 {
 		t.Fatal("hub should be released")
 	}
-	if h2, _ := m.Join(ctx, "n", NewClient(user(1))); h2 == h {
+	if h2, _ := m.Join(ctx, "n", NewClient(user(1), true)); h2 == h {
 		t.Fatal("a released hub must not be reused")
 	}
 }
@@ -200,7 +200,7 @@ func TestHubReleasedWhenLastClientLeaves(t *testing.T) {
 func TestKickOnlyAffectsTargetUser(t *testing.T) {
 	ctx := context.Background()
 	m := newTestManager(&fakeStore{}, 10)
-	a, b := NewClient(user(1)), NewClient(user(2))
+	a, b := NewClient(user(1), true), NewClient(user(2), true)
 	m.Join(ctx, "n", a)
 	m.Join(ctx, "n", b)
 	m.Kick("n", 2, "revoked")
@@ -223,7 +223,7 @@ func TestFailedWriteIsNotBroadcast(t *testing.T) {
 	ctx := context.Background()
 	fs := &fakeStore{appendFn: func() error { return errors.New("db down") }}
 	m := newTestManager(fs, 10)
-	a, b := NewClient(user(1)), NewClient(user(2))
+	a, b := NewClient(user(1), true), NewClient(user(2), true)
 	h, _ := m.Join(ctx, "n", a)
 	m.Join(ctx, "n", b)
 	drain(b)
@@ -241,7 +241,7 @@ func TestConcurrentEditorsSeeIdenticalOrder(t *testing.T) {
 	clients := make([]*Client, 10)
 	var h *Hub
 	for i := range clients {
-		clients[i] = NewClient(user(int64(i + 1)))
+		clients[i] = NewClient(user(int64(i+1)), true)
 		clients[i].Send = make(chan Frame, 10000)
 		h, _ = m.Join(ctx, "n", clients[i])
 	}
@@ -275,10 +275,10 @@ func TestConcurrentEditorsSeeIdenticalOrder(t *testing.T) {
 func TestNotesWithUser(t *testing.T) {
 	ctx := context.Background()
 	m := newTestManager(&fakeStore{}, 10)
-	m.Join(ctx, "a", NewClient(user(1)))
-	m.Join(ctx, "b", NewClient(user(1)))
-	m.Join(ctx, "b", NewClient(user(2)))
-	m.Join(ctx, "c", NewClient(user(2)))
+	m.Join(ctx, "a", NewClient(user(1), true))
+	m.Join(ctx, "b", NewClient(user(1), true))
+	m.Join(ctx, "b", NewClient(user(2), true))
+	m.Join(ctx, "c", NewClient(user(2), true))
 	got := m.NotesWithUser(1)
 	sort.Strings(got)
 	if fmt.Sprint(got) != "[a b]" {
@@ -292,7 +292,7 @@ func TestNotesWithUser(t *testing.T) {
 func TestDisconnectUser(t *testing.T) {
 	ctx := context.Background()
 	m := newTestManager(&fakeStore{}, 10)
-	a1, a2, b := NewClient(user(1)), NewClient(user(1)), NewClient(user(2))
+	a1, a2, b := NewClient(user(1), true), NewClient(user(1), true), NewClient(user(2), true)
 	m.Join(ctx, "x", a1)
 	m.Join(ctx, "y", a2)
 	m.Join(ctx, "x", b)
@@ -308,5 +308,39 @@ func TestDisconnectUser(t *testing.T) {
 	case <-b.Done:
 		t.Fatal("user 2 must stay connected")
 	default:
+	}
+}
+
+func TestViewersCannotChangeTheNote(t *testing.T) {
+	ctx := context.Background()
+	fs := &fakeStore{}
+	m := newTestManager(fs, 10)
+	editor, viewer := NewClient(user(1), true), NewClient(user(2), false)
+	h, _ := m.Join(ctx, "n", editor)
+	m.Join(ctx, "n", viewer)
+	drain(editor)
+	drain(viewer)
+
+	if err := h.ApplyUpdate(ctx, viewer, []byte("x")); !errors.Is(err, ErrReadOnly) {
+		t.Fatalf("viewer update: want ErrReadOnly, got %v", err)
+	}
+	if err := h.ApplyUpdate(ctx, editor, []byte("y")); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.ApplySnapshot(ctx, viewer, 1, []byte("forged"), "t", "c"); !errors.Is(err, ErrReadOnly) || fs.snap != nil {
+		t.Fatalf("viewer snapshot: want ErrReadOnly and nothing stored, got %v", err)
+	}
+	if got := drain(viewer); fmt.Sprint(got) != "[[2 1]]" {
+		t.Fatalf("viewer should still receive edits live, got %v", got)
+	}
+
+	// Promote the viewer while connected: told in place, then may edit.
+	m.SetCanEdit("n", 2, true)
+	f := <-viewer.Send
+	if !f.Text || string(f.Data) != `{"canEdit":true,"type":"access"}` {
+		t.Fatalf("want access frame, got %q", f.Data)
+	}
+	if err := h.ApplyUpdate(ctx, viewer, []byte("z")); err != nil {
+		t.Fatalf("promoted viewer: %v", err)
 	}
 }

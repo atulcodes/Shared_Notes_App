@@ -20,15 +20,25 @@ var statusFor = map[apperr.Kind]int{
 
 // fail writes err: application errors with their message and status, any
 // other error as a logged 500 that reveals nothing.
+// Expected rejections (bad input, no access…) are logged at Debug; the
+// access log already records their status.
 func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
 	if e, ok := apperr.As(err); ok {
 		if code, known := statusFor[e.Kind]; known {
-			writeErr(w, code, e.Msg)
+			s.Log.DebugContext(r.Context(), "request rejected", "status", code, "reason", e.Msg)
+			writeJSON(w, code, errorBody{Error: e.Msg, Code: e.Code})
 			return
 		}
 	}
-	s.Log.Error("request failed", "method", r.Method, "path", r.URL.Path, "err", err)
+	s.Log.ErrorContext(r.Context(), "request failed", "method", r.Method, "path", r.URL.Path, "err", err)
 	writeErr(w, http.StatusInternalServerError, "something went wrong")
+}
+
+// errorBody is every error response: a message for people and, for some
+// errors, a stable code for the client (e.g. "not_activated").
+type errorBody struct {
+	Error string `json:"error"`
+	Code  string `json:"code,omitempty"`
 }
 
 func decode(w http.ResponseWriter, r *http.Request, v any) bool {
@@ -48,7 +58,7 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 }
 
 func writeErr(w http.ResponseWriter, status int, msg string) {
-	writeJSON(w, status, map[string]string{"error": msg})
+	writeJSON(w, status, errorBody{Error: msg})
 }
 
 // pathUserID parses the {userID} path parameter.

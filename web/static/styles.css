@@ -106,11 +106,6 @@ label input:focus, .search:focus, .share-form input:focus { border-color: var(--
 .tag { font-size: 11px; border-radius: 99px; padding: 0 7px; background: var(--accent-soft); color: var(--text); }
 .list-empty { color: var(--muted); font-size: 13px; padding: 10px; }
 .sidebar-foot { display: flex; align-items: center; gap: 8px; padding: 12px 14px; border-top: 1px solid var(--line); }
-.verify-bar { margin: 4px 14px 10px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; font-size: 13px; background: var(--panel); box-shadow: inset 3px 0 0 var(--accent); }
-.verify-bar p { margin: 0 0 8px; }
-.verify-bar strong { display: block; margin-top: 4px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.verify-actions { display: flex; gap: 4px; flex-wrap: wrap; }
-.verify-bar .verify-msg { margin: 8px 0 0; color: var(--muted); }
 .dialog-form { display: grid; gap: 14px; }
 .dialog-form p { margin: 0; }
 .me { flex: 1; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -152,6 +147,9 @@ label input:focus, .search:focus, .share-form input:focus { border-color: var(--
 .c3 { background: #b4531f; } .c4 { background: #6d4c9f; } .c5 { background: #1f7a7a; }
 
 /* admin */
+.account-link { margin: 0 14px 4px; padding: 6px 10px; border: 0; border-radius: 8px; background: transparent; font: inherit; font-size: 12px; color: var(--muted); text-align: left; cursor: pointer; }
+.account-link:hover { background: var(--hover); color: var(--text); }
+.account-link:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .admin-link { display: block; margin: 4px 14px 8px; padding: 8px 10px; border-radius: 8px; font-size: 13px; font-weight: 500; text-decoration: none; color: var(--muted); }
 .admin-link:hover { background: var(--hover); color: var(--text); }
 .admin-link.active { background: var(--panel); color: var(--accent); box-shadow: inset 3px 0 0 var(--accent); }
@@ -183,6 +181,10 @@ label input:focus, .search:focus, .share-form input:focus { border-color: var(--
 .dialog-head h2 { font-size: 17px; margin: 0; }
 .share-form { display: flex; gap: 8px; margin-bottom: 10px; }
 .share-form input { flex: 1; min-width: 0; }
+.role-select { font: inherit; font-size: 13px; color: inherit; border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; background: var(--panel); }
+.role-select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.status[data-state=readonly] .status-dot { background: var(--muted); opacity: 1; }
+.paper .title[readonly], .paper .body[readonly] { cursor: default; }
 .people { list-style: none; padding: 0; margin: 12px 0 0; display: grid; gap: 4px; }
 .people li { display: flex; align-items: center; gap: 10px; padding: 6px 0; }
 .people .who { flex: 1; min-width: 0; font-size: 14px; }

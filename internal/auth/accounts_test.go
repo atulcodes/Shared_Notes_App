@@ -11,6 +11,11 @@ import (
 
 type fakeAccountStore struct {
 	byName map[string]store.NewUser
+	active map[string]bool // username -> email verified
+}
+
+func newFakeAccounts() *fakeAccountStore {
+	return &fakeAccountStore{byName: map[string]store.NewUser{}, active: map[string]bool{}}
 }
 
 func (f *fakeAccountStore) CreateUser(_ context.Context, n store.NewUser) (store.User, error) {
@@ -18,7 +23,11 @@ func (f *fakeAccountStore) CreateUser(_ context.Context, n store.NewUser) (store
 		return store.User{}, store.ErrUsernameTaken
 	}
 	f.byName[n.Username] = n
-	return store.User{ID: int64(len(f.byName)), Username: n.Username, Email: n.Email, Name: n.Name, Type: n.Type}, nil
+	name := n.Name
+	if name == "" { // like the store: no display name shows the username
+		name = n.Username
+	}
+	return store.User{ID: int64(len(f.byName)), Username: n.Username, Email: n.Email, Name: name, Type: n.Type}, nil
 }
 
 func (f *fakeAccountStore) UserByUsername(_ context.Context, name string) (store.User, string, error) {
@@ -26,18 +35,7 @@ func (f *fakeAccountStore) UserByUsername(_ context.Context, name string) (store
 	if !ok {
 		return store.User{}, "", store.ErrNotFound
 	}
-	return store.User{Username: n.Username}, n.PasswordHash, nil
-}
-
-func (f *fakeAccountStore) SetEmail(_ context.Context, id int64, email string) (store.User, error) {
-	for name, n := range f.byName {
-		if n.Email != email {
-			n.Email = email
-			f.byName[name] = n
-		}
-		return store.User{ID: id, Username: name, Email: email}, nil
-	}
-	return store.User{}, store.ErrNotFound
+	return store.User{Username: n.Username, Email: n.Email, EmailVerified: f.active[name]}, n.PasswordHash, nil
 }
 
 func kindOf(err error) apperr.Kind {
@@ -49,7 +47,8 @@ func kindOf(err error) apperr.Kind {
 
 func TestRegisterAndAuthenticate(t *testing.T) {
 	ctx := context.Background()
-	a := &Accounts{Store: &fakeAccountStore{byName: map[string]store.NewUser{}}}
+	st := newFakeAccounts()
+	a := &Accounts{Store: st}
 
 	u, err := a.Register(ctx, Registration{Username: " Ada ", Email: "ADA@example.com", Password: "password123"})
 	if err != nil {
@@ -76,6 +75,15 @@ func TestRegisterAndAuthenticate(t *testing.T) {
 		}
 	}
 
+	// Until the email is verified, the right password gets "not activated"
+	// (and only the right password: a wrong one still says invalid).
+	if _, err := a.Authenticate(ctx, "ada", "password123"); err != ErrNotActivated {
+		t.Errorf("inactive account: want ErrNotActivated, got %v", err)
+	}
+	if _, err := a.CheckCredentials(ctx, "ada", "password123"); err != nil {
+		t.Errorf("CheckCredentials ignores activation: %v", err)
+	}
+	st.active["ada"] = true
 	if _, err := a.Authenticate(ctx, "ADA", "password123"); err != nil {
 		t.Errorf("case-insensitive login: %v", err)
 	}
@@ -88,7 +96,7 @@ func TestRegisterAndAuthenticate(t *testing.T) {
 
 func TestChangeEmailNeedsPassword(t *testing.T) {
 	ctx := context.Background()
-	a := &Accounts{Store: &fakeAccountStore{byName: map[string]store.NewUser{}}}
+	a := &Accounts{Store: newFakeAccounts()}
 	u, err := a.Register(ctx, Registration{Username: "ada", Email: "ada@example.com", Password: "password123"})
 	if err != nil {
 		t.Fatal(err)
@@ -99,8 +107,11 @@ func TestChangeEmailNeedsPassword(t *testing.T) {
 	if _, err := a.ChangeEmail(ctx, u, "not-an-email", "password123"); kindOf(err) != apperr.Invalid {
 		t.Errorf("bad email: %v", err)
 	}
+	if _, err := a.ChangeEmail(ctx, u, "ADA@example.com", "password123"); kindOf(err) != apperr.Invalid {
+		t.Errorf("same email: %v", err)
+	}
 	got, err := a.ChangeEmail(ctx, u, " NEW@example.com ", "password123")
-	if err != nil || got.Email != "new@example.com" {
-		t.Errorf("change: %+v %v", got, err)
+	if err != nil || got != "new@example.com" {
+		t.Errorf("change: %q %v", got, err)
 	}
 }

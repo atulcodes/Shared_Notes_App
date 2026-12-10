@@ -18,13 +18,16 @@ var (
 	editor = store.User{ID: 2, Username: "editor", Type: rbac.Std}
 	admin  = store.User{ID: 3, Username: "admin", Type: rbac.Admin}
 	other  = store.User{ID: 4, Username: "other", Type: rbac.Std}
+	viewer = store.User{ID: 5, Username: "viewer", Type: rbac.Std}
 )
 
-// fakeStore models one note owned by `owner` and shared with `editor`.
+// fakeStore models one note owned by `owner`, shared with `editor` (can
+// edit) and `viewer` (can view).
 type fakeStore struct {
 	deleted bool
 	added   []string
 	removed []int64
+	roles   []string
 }
 
 func (f *fakeStore) CreateNote(context.Context, string, int64) error { return nil }
@@ -40,6 +43,8 @@ func (f *fakeStore) NoteForUser(_ context.Context, id string, u store.User) (sto
 		m.Role = "owner"
 	case u.ID == editor.ID:
 		m.Role = "editor"
+	case u.ID == viewer.ID:
+		m.Role = "viewer"
 	case u.Can(rbac.AccessAllNotes):
 		m.Role = "admin"
 	default:
@@ -51,18 +56,25 @@ func (f *fakeStore) DeleteNote(context.Context, string) error { f.deleted = true
 func (f *fakeStore) Collaborators(context.Context, string) ([]store.Collaborator, error) {
 	return nil, nil
 }
-func (f *fakeStore) AddCollaborator(_ context.Context, _ string, username string) (store.Collaborator, error) {
+func (f *fakeStore) AddCollaborator(_ context.Context, _ string, username, role string) (store.Collaborator, error) {
 	switch username {
-	case "editor":
+	case "editor", "viewer":
 		return store.Collaborator{}, store.ErrAlreadyShared
 	case "other", "admin":
-		f.added = append(f.added, username)
-		return store.Collaborator{ID: 9, Username: username}, nil
+		f.added = append(f.added, username+":"+role)
+		return store.Collaborator{ID: 9, Username: username, Role: role}, nil
 	}
 	return store.Collaborator{}, store.ErrNotFound
 }
+func (f *fakeStore) SetCollaboratorRole(_ context.Context, _ string, id int64, role string) (store.Collaborator, error) {
+	if id != editor.ID && id != viewer.ID && id != admin.ID {
+		return store.Collaborator{}, store.ErrNotFound
+	}
+	f.roles = append(f.roles, fmt.Sprintf("%d:%s", id, role))
+	return store.Collaborator{ID: id, Role: role}, nil
+}
 func (f *fakeStore) RemoveCollaborator(_ context.Context, _ string, id int64) error {
-	if id != editor.ID && id != admin.ID {
+	if id != editor.ID && id != viewer.ID && id != admin.ID {
 		return store.ErrNotFound
 	}
 	f.removed = append(f.removed, id)
@@ -75,7 +87,11 @@ func (f *fakeStore) UserType(_ context.Context, id int64) (rbac.UserType, error)
 	return rbac.Std, nil
 }
 
-type fakeLive struct{ kicks []string }
+type fakeLive struct{ kicks, access []string }
+
+func (f *fakeLive) SetCanEdit(n string, u int64, canEdit bool) {
+	f.access = append(f.access, fmt.Sprintf("%s/%d/%v", n, u, canEdit))
+}
 
 func (f *fakeLive) Kick(n string, u int64, _ string) {
 	f.kicks = append(f.kicks, fmt.Sprintf("%s/%d", n, u))
@@ -83,7 +99,7 @@ func (f *fakeLive) Kick(n string, u int64, _ string) {
 
 type fakeAudit struct{ actions []string }
 
-func (f *fakeAudit) Record(_ store.User, action string, _ ...any) {
+func (f *fakeAudit) Record(_ context.Context, _ store.User, action string, _ ...any) {
 	f.actions = append(f.actions, action)
 }
 
@@ -134,25 +150,64 @@ func TestShareRules(t *testing.T) {
 	ctx := context.Background()
 	s, st, _, au := newService()
 	cases := []struct {
-		actor    store.User
-		username string
-		want     apperr.Kind
+		actor          store.User
+		username, role string
+		want           apperr.Kind
 	}{
-		{editor, "other", apperr.Forbidden},
-		{owner, "  ", apperr.Invalid},
-		{owner, "@Owner", apperr.Invalid}, // own note
-		{owner, "editor", apperr.Conflict},
-		{owner, "nobody", apperr.NotFound},
-		{owner, "@Other", 0},
-		{admin, "admin", 0}, // an admin may add themselves to someone's note
+		{editor, "other", "editor", apperr.Forbidden},
+		{viewer, "other", "viewer", apperr.Forbidden},
+		{owner, "  ", "editor", apperr.Invalid},
+		{owner, "other", "owner", apperr.Invalid},   // can't hand out ownership
+		{owner, "@Owner", "editor", apperr.Invalid}, // own note
+		{owner, "editor", "viewer", apperr.Conflict},
+		{owner, "nobody", "editor", apperr.NotFound},
+		{owner, "@Other", "viewer", 0},
+		{admin, "admin", "", 0}, // empty role means editor; an admin may add themselves
 	}
 	for _, c := range cases {
-		if _, err := s.Share(ctx, c.actor, noteID, c.username); kind(err) != c.want {
-			t.Errorf("%s shares with %q: kind %v, want %v (%v)", c.actor.Username, c.username, kind(err), c.want, err)
+		if _, err := s.Share(ctx, c.actor, noteID, c.username, c.role); kind(err) != c.want {
+			t.Errorf("%s shares with %q as %q: kind %v, want %v (%v)", c.actor.Username, c.username, c.role, kind(err), c.want, err)
 		}
 	}
-	if fmt.Sprint(st.added) != "[other admin]" || len(au.actions) != 2 {
+	if fmt.Sprint(st.added) != "[other:viewer admin:editor]" || len(au.actions) != 2 {
 		t.Fatalf("added %v, audit %v", st.added, au.actions)
+	}
+}
+
+func TestOnlyOwnersEditorsAndAdminsCanEdit(t *testing.T) {
+	s, _, _, _ := newService()
+	for u, want := range map[store.User]bool{owner: true, editor: true, admin: true, viewer: false} {
+		m, err := s.Open(context.Background(), u, noteID)
+		if err != nil || m.CanEdit != want {
+			t.Errorf("%s: CanEdit %v, want %v (%v)", u.Username, m.CanEdit, want, err)
+		}
+	}
+}
+
+func TestSetRole(t *testing.T) {
+	ctx := context.Background()
+	s, st, live, au := newService()
+	if _, err := s.SetRole(ctx, editor, noteID, viewer.ID, "editor"); kind(err) != apperr.Forbidden {
+		t.Fatalf("only the owner changes access: %v", err)
+	}
+	if _, err := s.SetRole(ctx, owner, noteID, viewer.ID, "owner"); kind(err) != apperr.Invalid {
+		t.Fatalf("bad role: %v", err)
+	}
+	if _, err := s.SetRole(ctx, owner, noteID, 42, "viewer"); !errors.Is(err, errNotPeer) {
+		t.Fatalf("not a collaborator: %v", err)
+	}
+	if _, err := s.SetRole(ctx, owner, noteID, editor.ID, "viewer"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SetRole(ctx, owner, noteID, admin.ID, "viewer"); err != nil {
+		t.Fatal(err)
+	}
+	if fmt.Sprint(st.roles) != "[2:viewer 3:viewer]" || fmt.Sprint(au.actions) != "[set_note_role set_note_role]" {
+		t.Fatalf("roles %v, audit %v", st.roles, au.actions)
+	}
+	// The editor's open editor turns read-only live; an admin can still edit.
+	if fmt.Sprint(live.access) != "["+noteID+"/2/false]" {
+		t.Fatalf("live access %v", live.access)
 	}
 }
 

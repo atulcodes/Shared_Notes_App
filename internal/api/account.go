@@ -2,8 +2,8 @@ package api
 
 import (
 	"context"
-	"fmt"
 	"net/http"
+	"strings"
 
 	"github.com/atulcodes/Shared_Notes_App/internal/auth"
 	"github.com/atulcodes/Shared_Notes_App/internal/rbac"
@@ -19,6 +19,8 @@ type meResponse struct {
 
 func meBody(u store.User) meResponse { return meResponse{User: u, Permissions: u.Type.Permissions()} }
 
+// register creates an inactive account and emails its activation link. It
+// doesn't sign in: the account can't be used until the link is opened.
 func (s *Server) register(w http.ResponseWriter, r *http.Request) {
 	var in auth.Registration
 	if !decode(w, r, &in) {
@@ -29,8 +31,11 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	s.signIn(w, r, u, http.StatusCreated)
-	s.background("verification email", func(ctx context.Context) error { return s.Verifier.Send(ctx, u) })
+	s.background(r, "activation email", func(ctx context.Context) error { return s.Verifier.SendActivation(ctx, u) })
+	writeJSON(w, http.StatusCreated, map[string]string{
+		"username": u.Username,
+		"message":  "Almost done! We sent an activation link to " + maskEmail(u.Email) + ". Open it to activate your account, then sign in.",
+	})
 }
 
 func (s *Server) login(w http.ResponseWriter, r *http.Request) {
@@ -46,11 +51,33 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	s.signIn(w, r, u, http.StatusOK)
 }
 
+// resendActivation sends a new activation link. It needs the username and
+// password, so strangers can't use it to probe accounts or flood inboxes.
+func (s *Server) resendActivation(w http.ResponseWriter, r *http.Request) {
+	var body struct{ Username, Password string }
+	if !decode(w, r, &body) {
+		return
+	}
+	u, err := s.Accounts.CheckCredentials(r.Context(), body.Username, body.Password)
+	if err == nil {
+		err = s.Verifier.SendActivation(r.Context(), u)
+	}
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]string{
+		"message": "We sent a new activation link to " + maskEmail(u.Email) + ".",
+	})
+}
+
 func (s *Server) signIn(w http.ResponseWriter, r *http.Request, u store.User, status int) {
 	if err := s.Sessions.Start(r.Context(), w, u.ID); err != nil {
 		s.fail(w, r, err)
 		return
 	}
+	requestInfoFrom(r.Context()).userID = u.ID
+	s.Log.InfoContext(r.Context(), "signed in", "user_id", u.ID)
 	writeJSON(w, status, meBody(u))
 }
 
@@ -79,9 +106,9 @@ func (s *Server) forgotPassword(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	s.background("password reset request", func(ctx context.Context) error { return s.Resets.RequestReset(ctx, email) })
+	s.background(r, "password reset request", func(ctx context.Context) error { return s.Resets.RequestReset(ctx, email) })
 	writeJSON(w, http.StatusAccepted, map[string]string{
-		"message": "If an account has verified that email, we've sent it a link to reset the password.",
+		"message": "If an account uses that email, we've sent it a link to reset the password.",
 	})
 }
 
@@ -98,42 +125,51 @@ func (s *Server) resetPassword(w http.ResponseWriter, r *http.Request) {
 	s.signIn(w, r, u, http.StatusOK)
 }
 
-// verifyEmail needs no session: the link may be opened in another browser.
+// verifyEmail opens an activation or email-change link. It needs no
+// session: the link may be opened in another browser.
 func (s *Server) verifyEmail(w http.ResponseWriter, r *http.Request) {
 	var body struct{ Token string }
 	if !decode(w, r, &body) {
 		return
 	}
-	u, err := s.Verifier.Verify(r.Context(), body.Token)
+	res, err := s.Verifier.Verify(r.Context(), body.Token)
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]string{
-		"message": fmt.Sprintf("Thanks, your email is verified for @%s.", u.Username),
-	})
-}
-
-func (s *Server) resendVerification(w http.ResponseWriter, r *http.Request, u store.User) {
-	if err := s.Verifier.Send(r.Context(), u); err != nil {
-		s.fail(w, r, err)
-		return
+	msg := "Your email is now " + res.User.Email + "."
+	if res.Activated {
+		msg = "Your account @" + res.User.Username + " is activated. Sign in to start writing."
 	}
-	writeJSON(w, http.StatusAccepted, map[string]string{"message": "Sent. Check your inbox at " + u.Email + "."})
+	writeJSON(w, http.StatusOK, map[string]any{"message": msg, "activated": res.Activated})
 }
 
+// changeEmail emails a confirmation link to the new address. The current
+// email stays in use until that link is opened.
 func (s *Server) changeEmail(w http.ResponseWriter, r *http.Request, u store.User) {
 	var body struct{ Email, Password string }
 	if !decode(w, r, &body) {
 		return
 	}
-	u, err := s.Accounts.ChangeEmail(r.Context(), u, body.Email, body.Password)
+	email, err := s.Accounts.ChangeEmail(r.Context(), u, body.Email, body.Password)
+	if err == nil {
+		err = s.Verifier.SendEmailChange(r.Context(), u, email)
+	}
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, meBody(u))
-	if !u.EmailVerified {
-		s.background("verification email", func(ctx context.Context) error { return s.Verifier.Send(ctx, u) })
+	writeJSON(w, http.StatusAccepted, map[string]string{
+		"message": "We sent a link to " + email + ". Your email changes when you open it; until then " + u.Email + " stays in use.",
+	})
+}
+
+// maskEmail hides most of the local part (a•••@example.com): enough for
+// the owner to recognise, without echoing the full address.
+func maskEmail(e string) string {
+	at := strings.LastIndexByte(e, '@')
+	if at < 1 {
+		return "your email"
 	}
+	return e[:1] + "•••" + e[at:]
 }
