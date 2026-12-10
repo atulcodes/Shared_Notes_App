@@ -72,6 +72,18 @@ jobs:
             exit 1
           fi
 
+      # Prints who GitHub says this job is (the token's claims, never the
+      # token itself), as a notice on the run page. If AWS refuses the role,
+      # compare "sub" with the role's trust policy (DEPLOY_AWS.md Part 2b).
+      - name: Show the identity presented to AWS
+        env:
+          ROLE: ${{ vars.AWS_ROLE_ARN }}
+        run: |
+          token=$(curl -sSf -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=sts.amazonaws.com" | jq -r .value)
+          claims=$(printf '%s' "$token" | cut -d. -f2 | python3 -c 'import base64,sys; s=sys.stdin.read().strip(); print(base64.urlsafe_b64decode(s + "=" * (-len(s) % 4)).decode())')
+          echo "::notice title=OIDC identity::sub=$(jq -r .sub <<<"$claims") aud=$(jq -r .aud <<<"$claims") iss=$(jq -r .iss <<<"$claims") role=$ROLE"
+
       - uses: aws-actions/configure-aws-credentials@v4
         with:
           role-to-assume: ${{ vars.AWS_ROLE_ARN }}
