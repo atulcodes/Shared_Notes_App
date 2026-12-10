@@ -22,7 +22,7 @@
 | R4 | Anyone with access can modify the note | Owner and editors edit the same live document |
 | R5 | Up to 10 users editing one note simultaneously | Real-time sync over WebSocket with a CRDT (Yjs), so concurrent edits merge without conflicts. Hard cap of 10 distinct users per note (configurable) (§5) |
 | R6 | Withstand 1K DAU | One small instance handles ~1,000 writes/s at p99 112 ms (load test, §8), far above 1K DAU |
-| R7 | Crisp, uncluttered UI | Two-pane layout (note list + editor), no toolbars or formatting chrome, light/dark, mobile-friendly |
+| R7 | Crisp, uncluttered UI | Two-pane layout (note list + editor), no toolbars or formatting chrome, mobile-friendly. Warm "paper and ink" palette with a terracotta accent, in light and dark (follows the OS), all text at WCAG AA contrast |
 | R8 | Monolith, containerised, deployable to AWS | One Go binary serves the API, the WebSocket and the embedded web UI; a 13 MB distroless image; ECS Fargate + RDS (§9) |
 | R9 | An admin with every permission | `admin` user type: open, edit, share or delete any note, manage users; an admin panel in the UI (§6.1) |
 | R10 | Room for role-based features (e.g. premium) | Every user has a `user_type` (`admin`/`std`/`premium`), and code checks **permissions** granted per type (§6.1) |
@@ -569,6 +569,9 @@ App → DB on 5432 only. RDS is not publicly accessible.
 
 ## 13. Changelog
 
+* **2026-12-10.** UI: warm colour scheme (sand sidebar, paper editor,
+  terracotta accent, earthy avatar colours) in light and dark, plus accent
+  focus rings and a card-style sign-in page. The editor is left-aligned.
 * **2026-12-10.** Email verification (fixes "anyone can claim any email at
   sign-up"):
   * Migration `004`: `users.email_verified_at`, email unique only once
