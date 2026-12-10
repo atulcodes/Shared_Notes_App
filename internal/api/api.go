@@ -11,13 +11,10 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
-	"net/mail"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/atulcodes/Shared_Notes_App/internal/auth"
 	"github.com/atulcodes/Shared_Notes_App/internal/collab"
@@ -28,6 +25,7 @@ import (
 type Server struct {
 	Store          *store.Store
 	Auth           *auth.Service
+	Resetter       *auth.PasswordResetter
 	Collab         *collab.Manager
 	Log            *slog.Logger
 	Static         fs.FS
@@ -51,6 +49,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/auth/register", s.register)
 	mux.HandleFunc("POST /api/auth/login", s.login)
 	mux.HandleFunc("POST /api/auth/logout", s.logout)
+	mux.HandleFunc("POST /api/auth/forgot", s.forgotPassword)
+	mux.HandleFunc("POST /api/auth/reset", s.resetPassword)
 	mux.Handle("GET /api/me", s.requireUser(s.me))
 
 	mux.Handle("GET /api/notes", s.requireUser(s.listNotes))
@@ -130,97 +130,6 @@ func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "openNotes": s.Collab.ActiveHubs()})
-}
-
-type credentials struct {
-	Email    string `json:"email"`
-	Name     string `json:"name"`
-	Password string `json:"password"`
-}
-
-func (s *Server) register(w http.ResponseWriter, r *http.Request) {
-	if !s.authLimiter.allow(s.clientIP(r)) {
-		writeErr(w, http.StatusTooManyRequests, "too many attempts, try again in a minute")
-		return
-	}
-	var c credentials
-	if !decode(w, r, &c) {
-		return
-	}
-	c.Email = strings.ToLower(strings.TrimSpace(c.Email))
-	c.Name = strings.TrimSpace(c.Name)
-	if a, err := mail.ParseAddress(c.Email); err != nil || a.Address != c.Email || len(c.Email) > 254 {
-		writeErr(w, http.StatusBadRequest, "enter a valid email address")
-		return
-	}
-	if c.Name == "" || utf8.RuneCountInString(c.Name) > 80 {
-		writeErr(w, http.StatusBadRequest, "name must be 1–80 characters")
-		return
-	}
-	if n := utf8.RuneCountInString(c.Password); n < 8 || len(c.Password) > 72 {
-		writeErr(w, http.StatusBadRequest, "password must be 8–72 characters")
-		return
-	}
-	hash, err := auth.HashPassword(c.Password)
-	if err != nil {
-		s.internal(w, "hash password", err)
-		return
-	}
-	userType := rbac.Default
-	if slices.Contains(s.AdminEmails, c.Email) {
-		userType = rbac.Admin
-	}
-	u, err := s.Store.CreateUser(r.Context(), c.Email, c.Name, hash, userType)
-	if errors.Is(err, store.ErrEmailTaken) {
-		writeErr(w, http.StatusConflict, "an account with this email already exists")
-		return
-	}
-	if err != nil {
-		s.internal(w, "create user", err)
-		return
-	}
-	if err := s.Auth.StartSession(r.Context(), w, u.ID); err != nil {
-		s.internal(w, "start session", err)
-		return
-	}
-	writeJSON(w, http.StatusCreated, meBody(u))
-}
-
-func (s *Server) login(w http.ResponseWriter, r *http.Request) {
-	if !s.authLimiter.allow(s.clientIP(r)) {
-		writeErr(w, http.StatusTooManyRequests, "too many attempts, try again in a minute")
-		return
-	}
-	var c credentials
-	if !decode(w, r, &c) {
-		return
-	}
-	u, err := s.Auth.Authenticate(r.Context(), strings.ToLower(strings.TrimSpace(c.Email)), c.Password)
-	if errors.Is(err, auth.ErrInvalidCredentials) {
-		writeErr(w, http.StatusUnauthorized, err.Error())
-		return
-	}
-	if err != nil {
-		s.internal(w, "authenticate", err)
-		return
-	}
-	if err := s.Auth.StartSession(r.Context(), w, u.ID); err != nil {
-		s.internal(w, "start session", err)
-		return
-	}
-	writeJSON(w, http.StatusOK, meBody(u))
-}
-
-func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
-	if err := s.Auth.EndSession(r.Context(), w, r); err != nil {
-		s.internal(w, "end session", err)
-		return
-	}
-	w.WriteHeader(http.StatusNoContent)
-}
-
-func (s *Server) me(w http.ResponseWriter, r *http.Request, u store.User) {
-	writeJSON(w, http.StatusOK, meBody(u))
 }
 
 // ---------- handlers: notes ----------
@@ -312,20 +221,24 @@ func (s *Server) addCollaborator(w http.ResponseWriter, r *http.Request, u store
 		return
 	}
 	var body struct {
-		Email string `json:"email"`
+		Username string `json:"username"`
 	}
 	if !decode(w, r, &body) {
 		return
 	}
-	email := strings.ToLower(strings.TrimSpace(body.Email))
-	if m.Role == "owner" && email == strings.ToLower(u.Email) {
+	username := auth.NormalizeUsername(strings.TrimPrefix(strings.TrimSpace(body.Username), "@"))
+	if username == "" {
+		writeErr(w, http.StatusBadRequest, "enter a username")
+		return
+	}
+	if username == u.Username && m.Role == "owner" {
 		writeErr(w, http.StatusBadRequest, "you already own this note")
 		return
 	}
-	c, err := s.Store.AddCollaborator(r.Context(), m.ID, email)
+	c, err := s.Store.AddCollaborator(r.Context(), m.ID, username)
 	switch {
 	case errors.Is(err, store.ErrNotFound):
-		writeErr(w, http.StatusNotFound, "no user with that email; ask them to register first")
+		writeErr(w, http.StatusNotFound, "no user with that username")
 	case errors.Is(err, store.ErrAlreadyShared):
 		writeErr(w, http.StatusConflict, "already shared with this user")
 	case err != nil:

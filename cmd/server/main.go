@@ -15,6 +15,7 @@ import (
 	"github.com/atulcodes/Shared_Notes_App/internal/auth"
 	"github.com/atulcodes/Shared_Notes_App/internal/collab"
 	"github.com/atulcodes/Shared_Notes_App/internal/config"
+	"github.com/atulcodes/Shared_Notes_App/internal/mail"
 	"github.com/atulcodes/Shared_Notes_App/internal/store"
 	"github.com/atulcodes/Shared_Notes_App/web"
 )
@@ -25,6 +26,15 @@ func main() {
 		log.Error("fatal", "err", err)
 		os.Exit(1)
 	}
+}
+
+// newMailSender picks SMTP when configured, otherwise logs emails (dev only).
+func newMailSender(c config.SMTPConfig, log *slog.Logger) mail.Sender {
+	if c.Host == "" {
+		log.Warn("SMTP_HOST not set: emails (including password reset links) will be written to the log, not sent")
+		return mail.LogSender{Log: log}
+	}
+	return &mail.SMTPSender{Host: c.Host, Port: c.Port, Username: c.Username, Password: c.Password, From: c.From}
 }
 
 func run(log *slog.Logger) error {
@@ -53,8 +63,11 @@ func run(log *slog.Logger) error {
 	defer releaseLock()
 
 	srv := &api.Server{
-		Store:          st,
-		Auth:           &auth.Service{Store: st, TTL: cfg.SessionTTL, SecureCookies: cfg.SecureCookies},
+		Store: st,
+		Auth:  &auth.Service{Store: st, TTL: cfg.SessionTTL, SecureCookies: cfg.SecureCookies},
+		Resetter: &auth.PasswordResetter{
+			Store: st, Mail: newMailSender(cfg.SMTP, log), BaseURL: cfg.BaseURL, TTL: cfg.ResetTTL,
+		},
 		Collab:         collab.NewManager(st, cfg.MaxEditorsPerNote, log),
 		Log:            log,
 		Static:         web.Static(),
@@ -80,6 +93,9 @@ func run(log *slog.Logger) error {
 			case <-t.C:
 				if err := st.DeleteExpiredSessions(ctx); err != nil {
 					log.Warn("session cleanup", "err", err)
+				}
+				if err := st.DeleteExpiredPasswordResets(ctx); err != nil {
+					log.Warn("password reset cleanup", "err", err)
 				}
 			}
 		}

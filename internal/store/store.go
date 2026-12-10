@@ -22,6 +22,7 @@ import (
 var (
 	ErrNotFound      = errors.New("not found")
 	ErrEmailTaken    = errors.New("email already registered")
+	ErrUsernameTaken = errors.New("username already taken")
 	ErrAlreadyShared = errors.New("note already shared with this user")
 )
 
@@ -115,37 +116,61 @@ func (s *Store) Migrate(ctx context.Context) error {
 // ---------- users & sessions ----------
 
 type User struct {
-	ID    int64         `json:"id"`
-	Email string        `json:"email"`
-	Name  string        `json:"name"`
-	Type  rbac.UserType `json:"userType"`
+	ID       int64         `json:"id"`
+	Username string        `json:"username"`
+	Email    string        `json:"email"` // private: only shown to the user and to admins
+	Name     string        `json:"name"`
+	Type     rbac.UserType `json:"userType"`
+}
+
+// userCols selects the columns scanned by scanUser, from a table aliased u.
+const userCols = `u.id, u.username, u.email, u.name, u.user_type`
+
+func scanUser(row pgx.Row, u *User, extra ...any) error {
+	return row.Scan(append([]any{&u.ID, &u.Username, &u.Email, &u.Name, &u.Type}, extra...)...)
 }
 
 // Can reports whether the user's type grants the permission.
 func (u User) Can(p rbac.Permission) bool { return u.Type.Can(p) }
 
-func (s *Store) CreateUser(ctx context.Context, email, name, passwordHash string, userType rbac.UserType) (User, error) {
-	u := User{Email: email, Name: name, Type: userType}
-	err := s.pool.QueryRow(ctx,
-		`INSERT INTO users(email, name, password_hash, user_type) VALUES ($1,$2,$3,$4) RETURNING id, email`,
-		email, name, passwordHash, userType).Scan(&u.ID, &u.Email)
-	if isUniqueViolation(err) {
+type NewUser struct {
+	Username, Email, Name, PasswordHash string
+	Type                                rbac.UserType
+}
+
+func (s *Store) CreateUser(ctx context.Context, n NewUser) (User, error) {
+	var u User
+	err := scanUser(s.pool.QueryRow(ctx, `
+		INSERT INTO users AS u (username, email, name, password_hash, user_type) VALUES ($1,$2,$3,$4,$5)
+		RETURNING `+userCols, n.Username, n.Email, n.Name, n.PasswordHash, n.Type), &u)
+	switch uniqueConstraint(err) {
+	case "users_username_key":
+		return User{}, ErrUsernameTaken
+	case "users_email_key":
 		return User{}, ErrEmailTaken
 	}
 	return u, err
 }
 
-// UserByEmail returns the user and their password hash.
-func (s *Store) UserByEmail(ctx context.Context, email string) (User, string, error) {
+// UserByUsername returns the user and their password hash.
+func (s *Store) UserByUsername(ctx context.Context, username string) (User, string, error) {
 	var u User
 	var hash string
-	err := s.pool.QueryRow(ctx,
-		`SELECT id, email, name, user_type, password_hash FROM users WHERE email=$1`, email).
-		Scan(&u.ID, &u.Email, &u.Name, &u.Type, &hash)
+	err := scanUser(s.pool.QueryRow(ctx, `SELECT `+userCols+`, u.password_hash FROM users u WHERE u.username=$1`, username), &u, &hash)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return User{}, "", ErrNotFound
 	}
 	return u, hash, err
+}
+
+// UserByEmail looks a user up by their (recovery) email.
+func (s *Store) UserByEmail(ctx context.Context, email string) (User, error) {
+	var u User
+	err := scanUser(s.pool.QueryRow(ctx, `SELECT `+userCols+` FROM users u WHERE u.email=$1`, email), &u)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return User{}, ErrNotFound
+	}
+	return u, err
 }
 
 func (s *Store) CreateSession(ctx context.Context, tokenHash []byte, userID int64, expires time.Time) error {
@@ -156,9 +181,9 @@ func (s *Store) CreateSession(ctx context.Context, tokenHash []byte, userID int6
 
 func (s *Store) UserBySession(ctx context.Context, tokenHash []byte) (User, error) {
 	var u User
-	err := s.pool.QueryRow(ctx, `
-		SELECT u.id, u.email, u.name, u.user_type FROM sessions s JOIN users u ON u.id = s.user_id
-		WHERE s.token_hash=$1 AND s.expires_at > now()`, tokenHash).Scan(&u.ID, &u.Email, &u.Name, &u.Type)
+	err := scanUser(s.pool.QueryRow(ctx, `
+		SELECT `+userCols+` FROM sessions s JOIN users u ON u.id = s.user_id
+		WHERE s.token_hash=$1 AND s.expires_at > now()`, tokenHash), &u)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return User{}, ErrNotFound
 	}
@@ -277,14 +302,17 @@ func (s *Store) DeleteNote(ctx context.Context, noteID string) error {
 	return err
 }
 
+// Collaborator is another user as seen by people sharing a note: no email.
 type Collaborator struct {
-	User
-	Role string `json:"role"`
+	ID       int64  `json:"id"`
+	Username string `json:"username"`
+	Name     string `json:"name"`
+	Role     string `json:"role"`
 }
 
 func (s *Store) Collaborators(ctx context.Context, noteID string) ([]Collaborator, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT u.id, u.email, u.name, u.user_type, a.role FROM note_access a JOIN users u ON u.id = a.user_id
+		SELECT u.id, u.username, u.name, a.role FROM note_access a JOIN users u ON u.id = a.user_id
 		WHERE a.note_id = $1 ORDER BY (a.role = 'owner') DESC, a.created_at`, noteID)
 	if err != nil {
 		return nil, err
@@ -293,7 +321,7 @@ func (s *Store) Collaborators(ctx context.Context, noteID string) ([]Collaborato
 	out := []Collaborator{}
 	for rows.Next() {
 		var c Collaborator
-		if err := rows.Scan(&c.ID, &c.Email, &c.Name, &c.Type, &c.Role); err != nil {
+		if err := rows.Scan(&c.ID, &c.Username, &c.Name, &c.Role); err != nil {
 			return nil, err
 		}
 		out = append(out, c)
@@ -301,11 +329,11 @@ func (s *Store) Collaborators(ctx context.Context, noteID string) ([]Collaborato
 	return out, rows.Err()
 }
 
-// AddCollaborator grants edit access to the user with the given email.
-func (s *Store) AddCollaborator(ctx context.Context, noteID, email string) (Collaborator, error) {
+// AddCollaborator grants edit access to the user with the given username.
+func (s *Store) AddCollaborator(ctx context.Context, noteID, username string) (Collaborator, error) {
 	var c Collaborator
-	err := s.pool.QueryRow(ctx, `SELECT id, email, name, user_type FROM users WHERE email=$1`, email).
-		Scan(&c.ID, &c.Email, &c.Name, &c.Type)
+	err := s.pool.QueryRow(ctx, `SELECT id, username, name FROM users WHERE username=$1`, username).
+		Scan(&c.ID, &c.Username, &c.Name)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return c, ErrNotFound
 	}
@@ -360,10 +388,10 @@ type AdminUser struct {
 
 func (s *Store) ListUsers(ctx context.Context, query string) ([]AdminUser, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT u.id, u.email, u.name, u.user_type, u.created_at,
+		SELECT `+userCols+`, u.created_at,
 		       count(*) FILTER (WHERE a.role = 'owner'), count(*) FILTER (WHERE a.role = 'editor')
 		FROM users u LEFT JOIN note_access a ON a.user_id = u.id
-		WHERE $1 = '' OR u.email ILIKE '%' || $1 || '%' OR u.name ILIKE '%' || $1 || '%'
+		WHERE $1 = '' OR u.username ILIKE '%' || $1 || '%' OR u.email ILIKE '%' || $1 || '%' OR u.name ILIKE '%' || $1 || '%'
 		GROUP BY u.id
 		ORDER BY u.created_at DESC
 		LIMIT 500`, query)
@@ -374,7 +402,7 @@ func (s *Store) ListUsers(ctx context.Context, query string) ([]AdminUser, error
 	out := []AdminUser{}
 	for rows.Next() {
 		var u AdminUser
-		if err := rows.Scan(&u.ID, &u.Email, &u.Name, &u.Type, &u.CreatedAt, &u.OwnedNotes, &u.SharedWith); err != nil {
+		if err := scanUser(rows, &u.User, &u.CreatedAt, &u.OwnedNotes, &u.SharedWith); err != nil {
 			return nil, err
 		}
 		out = append(out, u)
@@ -384,8 +412,8 @@ func (s *Store) ListUsers(ctx context.Context, query string) ([]AdminUser, error
 
 func (s *Store) SetUserType(ctx context.Context, userID int64, t rbac.UserType) (User, error) {
 	var u User
-	err := s.pool.QueryRow(ctx, `UPDATE users SET user_type=$2 WHERE id=$1 RETURNING id, email, name, user_type`,
-		userID, t).Scan(&u.ID, &u.Email, &u.Name, &u.Type)
+	err := scanUser(s.pool.QueryRow(ctx, `UPDATE users AS u SET user_type=$2 WHERE id=$1 RETURNING `+userCols,
+		userID, t), &u)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return u, ErrNotFound
 	}
@@ -424,6 +452,7 @@ type AdminNote struct {
 	Preview    string    `json:"preview"`
 	OwnerID    int64     `json:"ownerId"`
 	OwnerName  string    `json:"ownerName"`
+	OwnerUser  string    `json:"ownerUsername"`
 	OwnerEmail string    `json:"ownerEmail"`
 	Editors    int       `json:"editors"`
 	UpdatedAt  time.Time `json:"updatedAt"`
@@ -431,10 +460,10 @@ type AdminNote struct {
 
 func (s *Store) ListAllNotes(ctx context.Context, query string) ([]AdminNote, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT n.id::text, n.title, left(n.content, 120), n.owner_id, o.name, o.email, n.updated_at,
+		SELECT n.id::text, n.title, left(n.content, 120), n.owner_id, o.name, o.username, o.email, n.updated_at,
 		       (SELECT count(*) FROM note_access x WHERE x.note_id = n.id AND x.role = 'editor')
 		FROM notes n JOIN users o ON o.id = n.owner_id
-		WHERE $1 = '' OR n.title ILIKE '%' || $1 || '%' OR o.email ILIKE '%' || $1 || '%' OR o.name ILIKE '%' || $1 || '%'
+		WHERE $1 = '' OR n.title ILIKE '%' || $1 || '%' OR o.username ILIKE '%' || $1 || '%' OR o.email ILIKE '%' || $1 || '%' OR o.name ILIKE '%' || $1 || '%'
 		ORDER BY n.updated_at DESC
 		LIMIT 500`, query)
 	if err != nil {
@@ -444,7 +473,7 @@ func (s *Store) ListAllNotes(ctx context.Context, query string) ([]AdminNote, er
 	out := []AdminNote{}
 	for rows.Next() {
 		var n AdminNote
-		if err := rows.Scan(&n.ID, &n.Title, &n.Preview, &n.OwnerID, &n.OwnerName, &n.OwnerEmail, &n.UpdatedAt, &n.Editors); err != nil {
+		if err := rows.Scan(&n.ID, &n.Title, &n.Preview, &n.OwnerID, &n.OwnerName, &n.OwnerUser, &n.OwnerEmail, &n.UpdatedAt, &n.Editors); err != nil {
 			return nil, err
 		}
 		n.Preview = strings.Join(strings.Fields(n.Preview), " ")
@@ -518,9 +547,14 @@ func (s *Store) SaveSnapshot(ctx context.Context, noteID string, seq int64, ydoc
 	return true, tx.Commit(ctx)
 }
 
-func isUniqueViolation(err error) bool {
+// uniqueConstraint returns the violated constraint's name for a unique
+// violation, or "" for any other error.
+func uniqueConstraint(err error) string {
 	var pgErr *pgconn.PgError
-	return errors.As(err, &pgErr) && pgErr.Code == "23505"
+	if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+		return pgErr.ConstraintName
+	}
+	return ""
 }
 
 // singletonLockKey guards "only one app instance serves at a time". Live

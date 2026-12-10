@@ -3,6 +3,7 @@ package config
 
 import (
 	"fmt"
+	"net/mail"
 	"net/url"
 	"os"
 	"strconv"
@@ -20,7 +21,20 @@ type Config struct {
 	MaxEditorsPerNote int
 	AuthRatePerMin    int      // login/register attempts per minute per IP
 	AdminEmails       []string // users with these emails are made admins (lower-case)
-	AllowedOrigins    []string // extra origins allowed for WebSocket connections
+
+	BaseURL        string        // public URL of the app, used in emailed links
+	ResetTTL       time.Duration // password reset link lifetime
+	SMTP           SMTPConfig
+	AllowedOrigins []string // extra origins allowed for WebSocket connections
+}
+
+// SMTPConfig configures outgoing email. Empty Host means "don't send; log".
+type SMTPConfig struct {
+	Host     string
+	Port     int
+	Username string
+	Password string
+	From     string
 }
 
 func Load() (Config, error) {
@@ -33,6 +47,15 @@ func Load() (Config, error) {
 		SessionTTL:        time.Duration(envInt("SESSION_TTL_HOURS", 24*14)) * time.Hour,
 		MaxEditorsPerNote: envInt("MAX_EDITORS_PER_NOTE", 10),
 		AuthRatePerMin:    envInt("AUTH_RATE_PER_MIN", 10),
+		BaseURL:           strings.TrimRight(env("APP_BASE_URL", "http://localhost:8080"), "/"),
+		ResetTTL:          time.Duration(envInt("PASSWORD_RESET_TTL_MINUTES", 30)) * time.Minute,
+		SMTP: SMTPConfig{
+			Host:     os.Getenv("SMTP_HOST"),
+			Port:     envInt("SMTP_PORT", 587),
+			Username: os.Getenv("SMTP_USERNAME"),
+			Password: os.Getenv("SMTP_PASSWORD"),
+			From:     env("MAIL_FROM", "Shared Notes <no-reply@localhost>"),
+		},
 	}
 	if o := strings.TrimSpace(os.Getenv("ALLOWED_ORIGINS")); o != "" {
 		c.AllowedOrigins = strings.Split(o, ",")
@@ -41,6 +64,12 @@ func Load() (Config, error) {
 		if e = strings.ToLower(strings.TrimSpace(e)); e != "" {
 			c.AdminEmails = append(c.AdminEmails, e)
 		}
+	}
+	if u, err := url.Parse(c.BaseURL); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return c, fmt.Errorf("APP_BASE_URL must be an absolute http(s) URL")
+	}
+	if _, err := mail.ParseAddress(c.SMTP.From); err != nil {
+		return c, fmt.Errorf("MAIL_FROM is not a valid address: %w", err)
 	}
 	if c.MaxEditorsPerNote < 1 {
 		return c, fmt.Errorf("MAX_EDITORS_PER_NOTE must be >= 1")

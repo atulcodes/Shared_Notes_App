@@ -17,11 +17,11 @@ import (
 
 const CookieName = "notes_session"
 
-// ErrInvalidCredentials is returned for a wrong email or password (deliberately indistinguishable).
-var ErrInvalidCredentials = errors.New("invalid email or password")
+// ErrInvalidCredentials is returned for a wrong username or password (deliberately indistinguishable).
+var ErrInvalidCredentials = errors.New("invalid username or password")
 
-// dummyHash is compared against when the email is unknown, so response time
-// does not reveal which emails are registered.
+// dummyHash is compared against when the username is unknown, so response
+// time does not reveal which usernames exist.
 var dummyHash, _ = bcrypt.GenerateFromPassword([]byte("not-a-real-password"), bcrypt.DefaultCost)
 
 type Service struct {
@@ -35,8 +35,8 @@ func HashPassword(pw string) (string, error) {
 	return string(b), err
 }
 
-func (s *Service) Authenticate(ctx context.Context, email, password string) (store.User, error) {
-	u, hash, err := s.Store.UserByEmail(ctx, email)
+func (s *Service) Authenticate(ctx context.Context, username, password string) (store.User, error) {
+	u, hash, err := s.Store.UserByUsername(ctx, NormalizeUsername(username))
 	if errors.Is(err, store.ErrNotFound) {
 		bcrypt.CompareHashAndPassword(dummyHash, []byte(password))
 		return store.User{}, ErrInvalidCredentials
@@ -52,11 +52,10 @@ func (s *Service) Authenticate(ctx context.Context, email, password string) (sto
 
 // StartSession creates a session for the user and sets the session cookie.
 func (s *Service) StartSession(ctx context.Context, w http.ResponseWriter, userID int64) error {
-	raw := make([]byte, 32)
-	if _, err := rand.Read(raw); err != nil {
+	token, err := newToken()
+	if err != nil {
 		return err
 	}
-	token := base64.RawURLEncoding.EncodeToString(raw)
 	expires := time.Now().Add(s.TTL)
 	if err := s.Store.CreateSession(ctx, hashToken(token), userID, expires); err != nil {
 		return err
@@ -99,6 +98,15 @@ func WithUser(ctx context.Context, u store.User) context.Context {
 func UserFrom(ctx context.Context) (store.User, bool) {
 	u, ok := ctx.Value(ctxKey{}).(store.User)
 	return u, ok
+}
+
+// newToken returns 256 bits of randomness, URL-safe encoded.
+func newToken() (string, error) {
+	raw := make([]byte, 32)
+	if _, err := rand.Read(raw); err != nil {
+		return "", err
+	}
+	return base64.RawURLEncoding.EncodeToString(raw), nil
 }
 
 func hashToken(token string) []byte {

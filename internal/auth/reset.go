@@ -1,0 +1,100 @@
+package auth
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/url"
+	"time"
+
+	"github.com/atulcodes/Shared_Notes_App/internal/mail"
+	"github.com/atulcodes/Shared_Notes_App/internal/store"
+)
+
+// ErrInvalidResetToken: the token is unknown, already used or expired.
+var ErrInvalidResetToken = errors.New("this reset link is invalid or has expired")
+
+// ResetStore is the persistence PasswordResetter needs.
+type ResetStore interface {
+	UserByEmail(ctx context.Context, email string) (store.User, error)
+	CreatePasswordReset(ctx context.Context, userID int64, tokenHash []byte, expires time.Time) error
+	ConsumePasswordReset(ctx context.Context, tokenHash []byte, newPasswordHash string) (store.User, error)
+}
+
+// PasswordResetter implements "forgot password": emailing a single-use,
+// short-lived link, and setting a new password from it.
+type PasswordResetter struct {
+	Store   ResetStore
+	Mail    mail.Sender
+	BaseURL string        // public URL of the app, e.g. https://notes.example.com
+	TTL     time.Duration // link lifetime
+	Now     func() time.Time
+}
+
+func (p *PasswordResetter) now() time.Time {
+	if p.Now != nil {
+		return p.Now()
+	}
+	return time.Now()
+}
+
+// RequestReset emails a reset link if an account uses this email. It returns
+// nil when there is no such account (or one was just sent), so callers
+// respond identically either way and don't reveal who is registered.
+func (p *PasswordResetter) RequestReset(ctx context.Context, email string) error {
+	u, err := p.Store.UserByEmail(ctx, NormalizeEmail(email))
+	if errors.Is(err, store.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	token, err := newToken()
+	if err != nil {
+		return err
+	}
+	err = p.Store.CreatePasswordReset(ctx, u.ID, hashToken(token), p.now().Add(p.TTL))
+	if errors.Is(err, store.ErrResetTooSoon) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	// The token travels in the URL fragment, which browsers never send to
+	// servers, so it doesn't end up in access logs.
+	link := fmt.Sprintf("%s/#/reset?token=%s", p.BaseURL, url.QueryEscape(token))
+	return p.Mail.Send(ctx, mail.Message{
+		To:      u.Email,
+		Subject: "Reset your Shared Notes password",
+		Text: fmt.Sprintf(`Hi %s,
+
+Someone (hopefully you) asked to reset the password for your Shared Notes account.
+Your username is: %s
+
+Set a new password with this link. It works once and expires in %d minutes:
+%s
+
+If you didn't ask for this, you can ignore this email; your password won't change.
+`, u.Name, u.Username, int(p.TTL.Minutes()), link),
+	})
+}
+
+// Reset sets a new password using a token from RequestReset. On success the
+// user's existing sessions have been revoked.
+func (p *PasswordResetter) Reset(ctx context.Context, token, newPassword string) (store.User, error) {
+	if err := ValidatePassword(newPassword); err != nil {
+		return store.User{}, err
+	}
+	if token == "" {
+		return store.User{}, ErrInvalidResetToken
+	}
+	hash, err := HashPassword(newPassword)
+	if err != nil {
+		return store.User{}, err
+	}
+	u, err := p.Store.ConsumePasswordReset(ctx, hashToken(token), hash)
+	if errors.Is(err, store.ErrNotFound) {
+		return store.User{}, ErrInvalidResetToken
+	}
+	return u, err
+}
