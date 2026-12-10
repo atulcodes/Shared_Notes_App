@@ -13,7 +13,9 @@ Internet ──HTTPS──▶ Application Load Balancer ──▶ ECS Fargate (1
 GitHub Actions ──(OIDC role)──▶ ECR push + ECS redeploy
 ```
 
-**Time:** about 60–90 minutes, mostly waiting for RDS and the certificate.
+**Time:** about 60–90 minutes of work, mostly waiting for RDS and the
+certificate. Amazon SES production access (for password-reset email) can
+take **up to a day** to be approved, so start Part 4b early.
 **Cost:** roughly **$65–80/month** in us-east-1 (§ Costs).
 
 > **Conventions.**
@@ -155,6 +157,46 @@ this order**, because each rule refers to the group before it.
    * 📋 **Secret ARN**, from *Configuration* → *Master credentials ARN*
      (`arn:aws:secretsmanager:<REGION>:<ACCOUNT_ID>:secret:rds!db-…`).
 
+## Part 4b: Email for password resets (Amazon SES)
+
+The app emails password-reset links through Amazon SES's SMTP interface.
+Use the **same region** as everything else.
+
+1. **Verify your sending domain.**
+   * Go to **Amazon SES** → **Configuration → Identities** → **Create
+     identity** → **Domain**, and enter `yourdomain.com`.
+   * Keep **Easy DKIM** (RSA 2048-bit).
+   * If the domain is in Route 53, tick **Publish DNS records to Route 53**.
+     Otherwise add the three DKIM **CNAME** records SES shows at your DNS
+     provider.
+   * Wait for the identity status to become **Verified**, usually a few
+     minutes.
+
+   > No domain yet? Create an **Email address** identity instead and click
+   > the link SES emails you. Use that address as `MAIL_FROM`. In the
+   > sandbox (step 2) you can then only send to addresses you've also
+   > verified, which is fine for testing.
+2. **Leave the sandbox.**
+   * Go to **SES** → **Account dashboard** → **Request production access**.
+   * Mail type: **Transactional**. Website URL: your app's URL.
+   * Use case: *"Password reset emails, sent only when a registered user
+     asks for one. Low volume, no marketing."*
+   * Approval usually takes under 24 hours. Until then SES delivers only to
+     verified addresses.
+3. **Create SMTP credentials.**
+   * Go to **SES** → **SMTP settings**. 📋 Note the **SMTP endpoint**
+     (`email-smtp.<REGION>.amazonaws.com`, port **587**).
+   * Click **Create SMTP credentials** → **Create user**.
+   * 📋 Copy the **SMTP user name** and **SMTP password** now. They are
+     shown **once**. These are not your AWS console credentials.
+4. **Store them in Secrets Manager.**
+   * Go to **Secrets Manager** → **Store a new secret** → **Other type of
+     secret**.
+   * Add the key/value pairs `username` → SMTP user name and `password` →
+     SMTP password.
+   * Secret name: `shared-notes/smtp` → **Store**.
+   * 📋 Copy its **ARN** (`<SMTP_SECRET_ARN>`).
+
 ## Part 5: Task execution role (lets ECS pull the image and read the DB secret)
 
 1. **IAM** → **Roles**. If `ecsTaskExecutionRole` already exists, open it
@@ -171,11 +213,15 @@ this order**, because each rule refers to the group before it.
    {
      "Version": "2012-10-17",
      "Statement": [
-       { "Effect": "Allow", "Action": "secretsmanager:GetSecretValue", "Resource": "<SECRET_ARN_FROM_PART_4>" }
+       {
+         "Effect": "Allow",
+         "Action": "secretsmanager:GetSecretValue",
+         "Resource": ["<SECRET_ARN_FROM_PART_4>", "<SMTP_SECRET_ARN>"]
+       }
      ]
    }
    ```
-4. Name it `read-notes-db-secret` → **Create policy**.
+4. Name it `read-notes-secrets` → **Create policy**.
 5. 📋 Copy the role ARN (`arn:aws:iam::<ACCOUNT_ID>:role/ecsTaskExecutionRole`).
 
 ## Part 6: Log group
@@ -258,7 +304,14 @@ Click **Create**.
 
 1. Go to **ECS** → **Task definitions** → **Create new task definition** →
    **Create new task definition with JSON**.
-2. Replace everything with the JSON below and fill in the `<…>` values:
+2. Replace everything with the JSON below and fill in the `<…>` values,
+   including `<SMTP_SECRET_ARN>` from Part 4b.
+
+   * `APP_BASE_URL` is the address people use (it goes into reset emails).
+     Without a domain, use `http://<ALB DNS>`.
+   * `MAIL_FROM` must use the domain or address you verified in SES.
+
+   The other values to fill in:
    * `<ECR_URI>` from Part 1.
    * `<DB_ENDPOINT>` and `<SECRET_ARN>` from Part 4.
    * `<REGION>` and `<ACCOUNT_ID>`.
@@ -286,11 +339,17 @@ Click **Create**.
         { "name": "TRUST_PROXY", "value": "true" },
         { "name": "SECURE_COOKIES", "value": "true" },
         { "name": "MAX_EDITORS_PER_NOTE", "value": "10" },
-        { "name": "ADMIN_EMAILS", "value": "<YOUR_EMAIL>" }
+        { "name": "ADMIN_EMAILS", "value": "<YOUR_EMAIL>" },
+        { "name": "APP_BASE_URL", "value": "https://notes.yourdomain.com" },
+        { "name": "SMTP_HOST", "value": "email-smtp.<REGION>.amazonaws.com" },
+        { "name": "SMTP_PORT", "value": "587" },
+        { "name": "MAIL_FROM", "value": "Shared Notes <no-reply@yourdomain.com>" }
       ],
       "secrets": [
         { "name": "DB_USER", "valueFrom": "<SECRET_ARN>:username::" },
-        { "name": "DB_PASSWORD", "valueFrom": "<SECRET_ARN>:password::" }
+        { "name": "DB_PASSWORD", "valueFrom": "<SECRET_ARN>:password::" },
+        { "name": "SMTP_USERNAME", "valueFrom": "<SMTP_SECRET_ARN>:username::" },
+        { "name": "SMTP_PASSWORD", "valueFrom": "<SMTP_SECRET_ARN>:password::" }
       ],
       "logConfiguration": {
         "logDriver": "awslogs",
@@ -382,12 +441,17 @@ redeploys the service.
 1. Open `https://notes.yourdomain.com/healthz` (or
    `http://<ALB DNS>/healthz`). You should see `{"ok":true,…}`.
 2. Open the site and register **two** accounts, using a second browser or a
-   private window for the second one.
-3. With account A, create a note → **Share** → enter B's email.
+   private window for the second one. Accounts sign in with a **username**;
+   the email is only for password recovery.
+3. With account A, create a note → **Share** → enter B's **username**.
 4. Open the same note as B and type in both windows. Text should appear in
    the other window within a fraction of a second, with avatars at the top
    right.
-5. Check the logs: **CloudWatch** → **Log groups** → `/ecs/shared-notes`.
+5. Sign out, click **Forgot password?** and enter your email. The email
+   should arrive within a minute. Its link lets you set a new password,
+   and it also reminds you of your username. While SES is still in the
+   sandbox, this works only for verified addresses.
+6. Check the logs: **CloudWatch** → **Log groups** → `/ecs/shared-notes`.
 
 ## Part 13: Recommended extras (optional)
 
@@ -410,7 +474,8 @@ redeploys the service.
 | Application Load Balancer (base plus light LCU usage) | 18–22 |
 | RDS db.t4g.micro Single-AZ + 20 GB gp3 | 15 |
 | Public IPv4 addresses (ALB ×2, task ×1) | 11 |
-| Secrets Manager, ECR, CloudWatch Logs | 2–3 |
+| Secrets Manager (2 secrets), ECR, CloudWatch Logs | 2–3 |
+| Amazon SES ($0.10 per 1,000 emails) | < 1 |
 | **Total** | **≈ 65–80** |
 
 Multi-AZ RDS adds about $13. Check the AWS Pricing Calculator for your
@@ -428,6 +493,8 @@ region.
 | You sign in, then appear signed out immediately | `SECURE_COOKIES=true` while you're browsing over plain HTTP |
 | No **Admin** link in the sidebar | Your email isn't in `ADMIN_EMAILS` (it's case-insensitive and must match exactly), or the service hasn't been redeployed since you added it |
 | Live editing shows "Reconnecting…" forever | A proxy or firewall between you and the ALB is blocking WebSockets. Check the browser devtools Network → WS tab |
+| No reset email arrives | Look in the logs for `password reset request` errors. Common causes: SES is still in the **sandbox** (the recipient isn't verified), `MAIL_FROM` isn't a verified identity, wrong SMTP credentials (these are SES SMTP credentials, not IAM access keys), or `SMTP_HOST` is in a different region from the identity. The log line `SMTP_HOST not set` means emails are only being logged |
+| Reset link points to `localhost` | Set `APP_BASE_URL` in the task definition and redeploy |
 | GitHub deploy fails with `Not authorized to perform sts:AssumeRoleWithWebIdentity` | The role's trust policy repo/branch doesn't match `atulcodes/Shared_Notes_App` on `main` |
 
 ## Tearing it down

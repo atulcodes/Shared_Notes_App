@@ -16,7 +16,7 @@
 
 | # | Requirement | How it is met |
 |---|---|---|
-| R1 | Users can register and sign in | Email + password (bcrypt), server-side sessions in an HttpOnly cookie (§6) |
+| R1 | Users can register and sign in | **Username** + password (bcrypt), server-side sessions in an HttpOnly cookie. Email is private and used only for recovery (§6) |
 | R2 | Users can create notes | `POST /api/notes`; a note is a collaborative document (title + body) |
 | R3 | Share a note with another user | Owner invites by email; invitee gets the `editor` role (§7) |
 | R4 | Anyone with access can modify the note | Owner and editors edit the same live document |
@@ -26,6 +26,7 @@
 | R8 | Monolith, containerised, deployable to AWS | One Go binary serves the API, the WebSocket and the embedded web UI; a 13 MB distroless image; ECS Fargate + RDS (§9) |
 | R9 | An admin with every permission | `admin` user type: open, edit, share or delete any note, manage users; an admin panel in the UI (§6.1) |
 | R10 | Room for role-based features (e.g. premium) | Every user has a `user_type` (`admin`/`std`/`premium`), and code checks **permissions** granted per type (§6.1) |
+| R11 | Forgot password | Emailed single-use reset link, 30-minute expiry; the email also reminds the user of their username (§6.2) |
 
 **Non-goals (v1):** rich text formatting, read-only sharing, public links,
 email verification and password reset, note history UI, multi-region.
@@ -57,7 +58,9 @@ flowchart LR
   * `internal/api`: routes, middleware, auth handlers, the WebSocket handler
   * `internal/collab`: hubs
   * `internal/store`: Postgres
-  * `internal/auth`: passwords and sessions
+  * `internal/auth`: passwords, sessions, input validation, password reset
+  * `internal/rbac`: user types and permissions
+  * `internal/mail`: the `Sender` interface, with SMTP and log implementations
   * `web`: the embedded UI
   * `migrations`: the embedded SQL
 * **No build step for the front end.** It is vanilla ES modules. Yjs is
@@ -77,6 +80,7 @@ flowchart LR
 | DB | PostgreSQL 17 + `pgx/v5` pool | Relational data (users, ACLs), transactional compaction; RDS-managed on AWS |
 | Conflict resolution | **Yjs CRDT** (client side) | Proven merge semantics for concurrent text edits and offline edits. The server stays simple: it never parses Yjs |
 | Passwords | bcrypt (cost 10) | Standard; constant-time-ish failure path with a dummy hash |
+| Email | stdlib `net/smtp` → Amazon SES (SMTP interface); Mailpit locally | No SDK dependency; any SMTP provider works; Mailpit catches local mail and has an API the e2e test reads |
 | Front end | Vanilla JS modules + CSS | Crisp, fast, nothing to build |
 | Container | Multi-stage build → distroless `static:nonroot` | ~13 MB, no shell, non-root |
 | Cloud | AWS ECS Fargate, ALB, RDS, ECR, Secrets Manager | Managed, no servers to patch; the ALB supports WebSockets natively |
@@ -92,7 +96,8 @@ flowchart LR
 ## 4. Data model
 
 ```
-users(id, email CITEXT UNIQUE, name, password_hash, user_type ∈ {admin, std, premium} DEFAULT std, created_at)
+users(id, username CITEXT UNIQUE, email CITEXT UNIQUE, name, password_hash, user_type ∈ {admin, std, premium} DEFAULT std, created_at)
+password_resets(token_hash PK, user_id → users, expires_at, used_at, created_at)
 sessions(token_hash PK, user_id → users, expires_at)
 notes(id UUID, owner_id → users, title, content, ydoc BYTEA, snapshot_seq, created_at, updated_at)
 note_access(note_id → notes, user_id → users, role ∈ {owner, editor}, PK(note_id,user_id))
@@ -188,9 +193,18 @@ server has not issued (`S > lastSeq`) is rejected. This argument assumes a
   and only its SHA-256 is stored, so a DB leak does not leak sessions. The
   cookie is HttpOnly and `SameSite=Lax`, with `Secure` in production. The
   TTL is 14 days. Expired rows are purged hourly. Logout deletes the row.
-* **Passwords.** bcrypt, 8–72 characters. Unknown emails are compared
+* **Identity.** Users sign in with a **username**, which is case-insensitive.
+  It must be 3–32 characters from `a-z`, `0-9`, `.`, `_` and `-`, starting
+  with a letter or digit. It is enforced by the API and by a DB `CHECK`.
+  * The **email is private**. Only the user and admins see it, and it is
+    used only for password recovery.
+  * Sharing works by username, and collaborator lists show usernames,
+    never emails.
+  * An email can't be used to sign in.
+* **Passwords.** bcrypt, 8–72 characters. Unknown usernames are compared
   against a dummy hash so timing doesn't reveal which accounts exist.
-* **Rate limiting.** Login and register allow 10 attempts per minute per IP
+* **Rate limiting.** Login, register, forgot and reset allow 10 attempts per
+  minute per IP
   (in memory, `AUTH_RATE_PER_MIN`). Behind the ALB the client IP comes from
   the last `X-Forwarded-For` hop (`TRUST_PROXY=true`).
 * **CSRF.** `SameSite=Lax` cookies, and state-changing requests must be
@@ -250,20 +264,58 @@ between tiers by editing that table alone.
 * **Adding a type:** a constant plus a `grants` entry, and a migration that
   widens the `users_user_type_check` constraint.
 
+### 6.2 Forgot password
+
+1. **Request.** `POST /api/auth/forgot {email}` **always** returns the same
+   `202` body, and does the work *after* responding. Neither the response
+   nor its timing reveals whether the email has an account.
+2. **Token.** If the account exists, `auth.PasswordResetter` creates 256
+   random bits and stores only their SHA-256 in `password_resets`, expiring
+   after `PASSWORD_RESET_TTL_MINUTES` (default 30). Older unused tokens for
+   that user are deleted.
+   * A **1-minute cooldown** per account stops the endpoint being used to
+     flood someone's inbox. Requests during the cooldown look identical to
+     the client.
+3. **Email.** It contains `APP_BASE_URL/#/reset?token=…`. The token sits in
+   the URL *fragment*, which browsers never send to servers, so it doesn't
+   reach access logs or `Referer` headers. The email also reminds the user
+   of their username, which covers "forgot username" too.
+4. **Reset.** `POST /api/auth/reset {token,password}` runs one transaction:
+   * Validate that the token is unused and unexpired (with a row lock).
+   * Set the new password and mark the account's outstanding tokens used.
+   * **Delete all of the user's sessions.**
+
+   The server then closes the user's live editing sockets and signs in the
+   browser that did the reset. Invalid, used and expired tokens all get
+   the same 400.
+5. **Delivery** goes through the `mail.Sender` interface:
+   * `SMTPSender` handles implicit TLS on 465, STARTTLS on other ports, and
+     PLAIN auth, which is never sent unencrypted to a remote host. Amazon
+     SES's SMTP endpoint uses it in production.
+   * `LogSender` is the fallback when `SMTP_HOST` is unset (development
+     only, with a startup warning). Locally, docker-compose runs **Mailpit**
+     instead.
+6. **Upgrade path.** Migration 003 gave existing accounts a username built
+   from their email's local part, made unique with a `_<id>` suffix. They
+   can still sign in after a reset, and the reset email tells them their
+   username.
+
 ## 7. HTTP API
 
 | Method & path | Who | Purpose |
 |---|---|---|
-| `POST /api/auth/register` `{email,name,password}` | public | Create an account and sign in |
-| `POST /api/auth/login` `{email,password}` | public | Sign in |
+| `POST /api/auth/register` `{username,email,password,name?}` | public | Create an account and sign in (`name` defaults to the username). 409 says which of username or email is taken |
+| `POST /api/auth/login` `{username,password}` | public | Sign in |
+| `POST /api/auth/forgot` `{email}` | public | Always `202 {message}`; emails a reset link if the account exists (§6.2) |
+| `POST /api/auth/reset` `{token,password}` | public | Set a new password, revoke all sessions, sign in. 400 if the token is invalid, used or expired |
 | `POST /api/auth/logout` | any | End the session |
-| `GET /api/me` | user | Current user: `{id,email,name,userType,permissions[]}` (login and register return the same) |
+| `GET /api/me` | user | Current user: `{id,username,email,name,userType,permissions[]}` (login, register and reset return the same) |
 | `GET /api/notes` | user | Notes I own or that are shared with me (title, preview, role) |
 | `POST /api/notes` | user | Create a note → `{id}` |
 | `GET /api/notes/{id}` | owner/editor/`notes:all` | Metadata and my role (`owner`, `editor`, or `admin` when access comes only from `notes:all`) |
 | `DELETE /api/notes/{id}` | owner/`notes:all` | Delete the note for everyone |
 | `GET /api/notes/{id}/collaborators` | owner/editor/`notes:all` | List the people with access |
-| `POST /api/notes/{id}/collaborators` `{email}` | owner/`notes:all` | Share with a registered user |
+| `POST /api/notes/{id}/collaborators` `{username}` | owner/`notes:all` | Share with a registered user (a leading `@` is allowed). Collaborator entries are `{id,username,name,role}`, with no email |
 | `DELETE /api/notes/{id}/collaborators/{userId}` | owner/`notes:all`, or self | Remove someone, or leave |
 | `GET /api/notes/{id}/ws` | owner/editor/`notes:all` | Live editing (§5) |
 | `GET /api/admin/users?q=` | `users:manage` | All users (up to 500) with type and note counts; searches name and email |
@@ -340,6 +392,7 @@ flowchart LR
   ECS -. pulls image .-> ECR[ECR]
   ECS -. DB credentials .-> SM[Secrets Manager<br/>RDS-managed secret]
   ECS -. logs .-> CW[CloudWatch Logs]
+  ECS -->|SMTP 587 STARTTLS| SES[Amazon SES<br/>password reset email]
   GH[GitHub Actions] -->|OIDC role: push image, redeploy| ECR
 ```
 
@@ -360,13 +413,19 @@ App → DB on 5432 only. RDS is not publicly accessible.
 | `AUTH_RATE_PER_MIN` | 10 | Login/register attempts per IP per minute |
 | `ALLOWED_ORIGINS` | none | Extra WebSocket origins (comma-separated host patterns) |
 | `ADMIN_EMAILS` | none | Comma-separated emails that become `admin` at startup or when they register (§6.1) |
+| `APP_BASE_URL` | `http://localhost:8080` | Public URL used in emailed links (must be absolute http/https) |
+| `PASSWORD_RESET_TTL_MINUTES` | 30 | Lifetime of a reset link |
+| `SMTP_HOST` | none | SMTP server. Unset means emails are **logged, not sent** (dev only) |
+| `SMTP_PORT` | 587 | 465 = implicit TLS; otherwise STARTTLS when offered |
+| `SMTP_USERNAME`, `SMTP_PASSWORD` | none | SMTP credentials (SES SMTP credentials on AWS) |
+| `MAIL_FROM` | `Shared Notes <no-reply@localhost>` | Sender; must be a verified identity in SES |
 
 ## 10. Testing
 
 | Layer | What | How |
 |---|---|---|
-| Unit | Hub ordering, the 10-user cap, compaction rules, kick, failed-write handling, 10 goroutines × 50 concurrent updates in identical order; the RBAC grants table | `go test -race ./...` |
-| End-to-end | Runs the **real browser sync code** (`collab.js` + Yjs) in Node against the running stack. Covers register, login, sharing and authorization; 10 live editors with the 11th refused; 400 concurrent inserts with none lost; concurrent inserts and deletes converging; revoking a live editor; persistence and compaction; delete. RBAC: default `std` type, admin bootstrap, an admin opening, editing and sharing an unshared note, the admin APIs refused to std and premium users, immediate type changes, lockout guards, deleting a user along with their notes | `./test/e2e/run.sh`, with the server started with `ADMIN_EMAILS=admin-e2e@example.com` |
+| Unit | Hub ordering, the 10-user cap, compaction rules, kick, failed-write handling, 10 goroutines × 50 concurrent updates in identical order; the RBAC grants table. Password reset with fake store and sender: link, expiry, hashed storage, unknown emails, cooldown, weak passwords. Validators. Email building (encoding, header injection). `SMTPSender` against an in-process SMTP server | `go test -race ./...` |
+| End-to-end | Runs the **real browser sync code** (`collab.js` + Yjs) in Node against the running stack. Covers register, login, sharing and authorization; 10 live editors with the 11th refused; 400 concurrent inserts with none lost; concurrent inserts and deletes converging; revoking a live editor; persistence and compaction; delete. RBAC: default `std` type, admin bootstrap, an admin opening, editing and sharing an unshared note, the admin APIs refused to std and premium users, immediate type changes, lockout guards, deleting a user along with their notes. Accounts: case-insensitive username login, email not accepted as a login, duplicate username vs email, username format, collaborators never seeing emails. Forgot/reset through **Mailpit**: identical responses for unknown emails, the username reminder, cooldown, bad, weak and reused tokens, old sessions revoked | `./test/e2e/run.sh`, with the server started with `ADMIN_EMAILS=admin-e2e@example.com` |
 | Load | §8.1 | `go run ./test/load` |
 | CI | Unit and e2e on every push and PR | `.github/workflows/ci.yml` |
 
@@ -374,8 +433,11 @@ App → DB on 5432 only. RDS is not publicly accessible.
 
 * Plain text only. Rich text would be possible with `Y.XmlFragment` and an
   editor such as ProseMirror or Tiptap, but that needs a JS build step.
-* No password reset or email verification. Sharing requires the invitee to
-  have registered already.
+* Emails aren't verified at registration. Someone could register with
+  another person's email. The real owner can't then register with it, but
+  "Forgot password" sends them the link and so gives them that account.
+  A verification email at sign-up is the next step. Sharing requires the
+  invitee to have registered already.
 * There is no version history UI. The update log is compacted away, so
   history would need periodic snapshot retention.
 * Rolling deploys cause a short reconnect window (§8.2).
@@ -396,10 +458,23 @@ App → DB on 5432 only. RDS is not publicly accessible.
 | 2026-12-10 | `users.user_type` (`admin`/`std`/`premium`) with permissions per type in code, instead of an `is_admin` flag | The user's request: leaves room for RBAC on future features (for example premium). Permission checks rather than type checks keep tier changes to one table |
 | 2026-12-10 | Grants live in Go code, not in DB tables | Permissions are tied to code paths anyway; versioned and reviewed with the code; no extra queries per request. Moving them to tables is an option if non-engineers need to edit them |
 | 2026-12-10 | Admins bootstrapped from `ADMIN_EMAILS` | No chicken-and-egg problem with the first admin, and no special CLI or SQL step on AWS |
+| 2026-12-10 | Username-based sign-in; email private, for recovery only | The user's request. It also stops collaborators seeing each other's emails |
+| 2026-12-10 | Reset tokens: hashed, single-use, 30 min, carried in the URL fragment, answered identically whether or not the account exists | Standard defences against token leaks, replay and account enumeration |
+| 2026-12-10 | SMTP via stdlib behind a `mail.Sender` interface; SES in production, Mailpit in development | Provider-neutral with no SDK; dependency inversion keeps reset logic testable with fakes |
+| 2026-12-10 | Code follows SOLID principles (rule in `CLAUDE.md`) | The user's request. New code (for example `auth.PasswordResetter`, `mail.Sender`, `api/account.go`) uses small interfaces, injected dependencies and single-purpose files |
 | 2026-12-10 | Admin access to private notes is logged, not blocked | "Admin has all permissions" was the requirement; the audit log gives accountability |
 
 ## 13. Changelog
 
+* **2026-12-10.** Usernames and password reset:
+  * Sign-in by username (migration `003`, which backfills existing users),
+    with email kept private for recovery.
+  * Sharing by username.
+  * `/api/auth/forgot` and `/reset`, delivered by SMTP (SES) through
+    `internal/mail`, with Mailpit in compose.
+  * Auth UI modes for forgot and reset.
+  * Fixed a v1 bug: the register form never sent the display name
+    (`form.name` resolved to the form's own name attribute).
 * **2026-12-10.** Admin and RBAC:
   * `user_type` column (migration `002_user_type.sql`) and `internal/rbac`
     with the `notes:all` and `users:manage` permissions.

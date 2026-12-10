@@ -1,6 +1,7 @@
 # Shared Notes
 
-A minimal notes app with real-time collaborative editing. You can register,
+A minimal notes app with real-time collaborative editing. You can register
+with a username (email is kept private, for password recovery),
 write notes, share them with other users, and edit the same note together.
 Up to 10 people can edit one note at once, and their changes merge
 conflict-free.
@@ -14,7 +15,8 @@ conflict-free.
 
 ```sh
 ADMIN_EMAILS=you@example.com docker compose up --build
-# open http://localhost:8080 and register as you@example.com to get the Admin panel
+# app:  http://localhost:8080  (register with email you@example.com to get the Admin panel)
+# mail: http://localhost:8025  (Mailpit inbox: password reset emails land here)
 ```
 
 Without Docker for the app (Postgres still required):
@@ -47,8 +49,9 @@ cmd/server        entrypoint (config, migrations, HTTP server)
 internal/api      REST + WebSocket handlers, middleware, rate limiting
 internal/collab   per-note collaboration hubs (ordering, fan-out, compaction)
 internal/store    PostgreSQL access
-internal/auth     passwords, sessions
+internal/auth     passwords, sessions, validation, password reset
 internal/rbac     user types (admin/std/premium) and their permissions
+internal/mail     email Sender interface: SMTP (SES) and log implementations
 migrations        embedded SQL migrations
 web/static        UI (app.js, collab.js, styles.css, vendored Yjs)
 test/e2e, test/load
