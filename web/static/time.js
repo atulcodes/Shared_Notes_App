@@ -1,12 +1,16 @@
 // Human-friendly times, in the reader's own locale and time zone:
 // "just now", "5 min ago", "today at 2:05 pm", "yesterday at 9:12 am",
 // "Monday at 9:12 am", "3 Dec", "3 Dec 2025". fullTime gives the exact
-// moment, for tooltips.
+// moment, for tooltips: "10 Dec 2026 at 2:05 pm". Clock times are always
+// 12-hour with a lowercase am/pm, whatever the browser's locale prefers.
 
 const MIN = 60 * 1000;
 const DAY = 24 * 60 * MIN;
 
-const clock = (d) => d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+function clock(d) {
+  const h = d.getHours();
+  return `${h % 12 || 12}:${String(d.getMinutes()).padStart(2, "0")} ${h < 12 ? "am" : "pm"}`;
+}
 const startOfDay = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
 
 export function friendlyTime(when, now = new Date()) {
@@ -25,5 +29,5 @@ export function friendlyTime(when, now = new Date()) {
 
 export function fullTime(when) {
   const d = new Date(when);
-  return Number.isNaN(d.getTime()) ? "" : d.toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
+  return Number.isNaN(d.getTime()) ? "" : `${d.toLocaleDateString([], { dateStyle: "medium" })} at ${clock(d)}`;
 }

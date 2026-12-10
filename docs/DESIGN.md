@@ -7,7 +7,7 @@
 | | |
 |---|---|
 | Status | v1 implemented |
-| Last updated | 2026-12-10 (opening a note never saves it) |
+| Last updated | 2026-12-10 (times shown in 12-hour format) |
 | Repo | https://github.com/atulcodes/Shared_Notes_App |
 
 ---
@@ -121,7 +121,10 @@ flowchart LR
     editor shows "Created … · Edited … by …" under the access line, both
     on fixed, non-wrapping lines; the sidebar shows "5 min ago by Bob".
     Times are friendly and local ("just now", "today at 2:05 pm",
-    "yesterday at …", a weekday, then a date), exact on hover, and
+    "yesterday at …", a weekday, then a date; clock times are always
+    12-hour with a lowercase am/pm whatever the browser's locale, while
+    dates follow it), exact on hover ("10 Dec
+    2026 at 2:05 pm"), and
     refreshed every 30 s (editor) / 60 s (list). The editor is named on
     shared notes ("you" for your own edits); on a private note it is
     always you, so it is left out. Someone else's edit is always named.
@@ -855,6 +858,10 @@ production they are JSON lines on stdout, collected by CloudWatch Logs.
 | 2026-12-10 | Region `ap-south-1` (Mumbai) and a Route 53 domain | Lowest latency for users across India; Route 53 Alias records and ACM DNS validation work without extra steps |
 
 ## 13. Changelog
+
+* **2026-12-10.** Times are always shown in 12-hour format with a
+  lowercase am/pm ("today at 2:05 pm", tooltip "10 Dec 2026 at 2:05 pm"),
+  instead of following the browser locale's clock (§3).
 
 * **2026-12-10.** Fix: opening a note (from the sidebar, a link or a
   reload) no longer saves it. On connect the client re-sent the note's
