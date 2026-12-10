@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Notes</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23111'/%3E%3Cpath d='M10 9h12M10 16h12M10 23h7' stroke='%23fff' stroke-width='2.5' stroke-linecap='round'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/styles.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <div id="app" aria-live="polite"></div>
+
+  <template id="tpl-auth">
+    <main class="auth">
+      <div class="auth-card">
+        <div class="brand"><span class="logo"></span>Notes</div>
+        <h1 data-ref="heading">Welcome back</h1>
+        <p class="muted" data-ref="sub">Sign in to your notes.</p>
+        <form data-ref="form" novalidate>
+          <label data-ref="nameRow" hidden>Name
+            <input name="name" autocomplete="name" maxlength="80">
+          </label>
+          <label>Email
+            <input name="email" type="email" autocomplete="email" required>
+          </label>
+          <label>Password
+            <input name="password" type="password" autocomplete="current-password" required minlength="8">
+          </label>
+          <p class="error" data-ref="error" hidden></p>
+          <button class="btn primary block" data-ref="submit">Sign in</button>
+        </form>
+        <p class="switch muted"><span data-ref="switchText">New here?</span> <a href="#/register" data-ref="switchLink">Create an account</a></p>
+      </div>
+    </main>
+  </template>
+
+  <template id="tpl-shell">
+    <div class="shell">
+      <aside class="sidebar">
+        <div class="sidebar-head">
+          <div class="brand"><span class="logo"></span>Notes</div>
+          <button class="btn icon" data-ref="newNote" title="New note" aria-label="New note">+</button>
+        </div>
+        <input class="search" data-ref="search" type="search" placeholder="Search" aria-label="Search notes">
+        <nav class="note-list" data-ref="list"></nav>
+        <div class="sidebar-foot">
+          <span class="avatar" data-ref="meAvatar"></span>
+          <span class="me" data-ref="meName"></span>
+          <button class="btn ghost small" data-ref="logout">Sign out</button>
+        </div>
+      </aside>
+      <main class="main" data-ref="main"></main>
+    </div>
+  </template>
+
+  <template id="tpl-empty">
+    <div class="empty">
+      <p>Select a note, or</p>
+      <button class="btn primary" data-ref="create">Create a note</button>
+    </div>
+  </template>
+
+  <template id="tpl-editor">
+    <section class="editor">
+      <header class="toolbar">
+        <button class="btn ghost small back" data-ref="back" aria-label="Back to notes">←</button>
+        <span class="status" data-ref="status">Connecting…</span>
+        <div class="presence" data-ref="presence"></div>
+        <button class="btn small" data-ref="share">Share</button>
+        <button class="btn ghost small danger" data-ref="del" hidden>Delete</button>
+      </header>
+      <div class="paper">
+        <input class="title" data-ref="title" placeholder="Untitled" aria-label="Title" maxlength="200" disabled>
+        <p class="meta muted" data-ref="meta"></p>
+        <textarea class="body" data-ref="body" placeholder="Start writing…" aria-label="Note" disabled></textarea>
+      </div>
+      <p class="banner" data-ref="banner" hidden></p>
+    </section>
+  </template>
+
+  <template id="tpl-share">
+    <dialog class="dialog">
+      <form method="dialog" class="dialog-head">
+        <h2>Share note</h2>
+        <button class="btn ghost icon" aria-label="Close">×</button>
+      </form>
+      <form class="share-form" data-ref="form" hidden>
+        <input type="email" name="email" placeholder="Email address" required aria-label="Email to share with">
+        <button class="btn primary">Invite</button>
+      </form>
+      <p class="error" data-ref="error" hidden></p>
+      <p class="muted small" data-ref="hint"></p>
+      <ul class="people" data-ref="people"></ul>
+    </dialog>
+  </template>
+</body>
+</html>

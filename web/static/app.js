@@ -1,0 +1,331 @@
+import { NoteSession, bindText } from "/collab.js";
+
+const app = document.getElementById("app");
+const state = { me: null, notes: [], filter: "", session: null, unbind: [], shell: null };
+
+// ---------- tiny helpers ----------
+async function api(method, path, body) {
+  const res = await fetch(path, {
+    method,
+    headers: body ? { "Content-Type": "application/json" } : {},
+    body: body ? JSON.stringify(body) : undefined,
+    credentials: "same-origin",
+  });
+  if (res.status === 204) return null;
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const err = new Error(data.error || `Request failed (${res.status})`);
+    err.status = res.status;
+    throw err;
+  }
+  return data;
+}
+
+function render(tplId) {
+  const node = document.getElementById(tplId).content.firstElementChild.cloneNode(true);
+  const refs = { root: node };
+  node.querySelectorAll("[data-ref]").forEach((el) => (refs[el.dataset.ref] = el));
+  return refs;
+}
+
+function el(tag, cls, text) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text != null) e.textContent = text;
+  return e;
+}
+
+function avatar(name, id) {
+  const a = el("span", `avatar c${Math.abs(Number(id) || 0) % 6}`, initials(name));
+  a.title = name;
+  return a;
+}
+const initials = (n) => n.split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0].toUpperCase()).join("") || "?";
+
+function timeAgo(iso) {
+  const s = (Date.now() - new Date(iso)) / 1000;
+  if (s < 60) return "just now";
+  if (s < 3600) return `${Math.floor(s / 60)}m ago`;
+  if (s < 86400) return `${Math.floor(s / 3600)}h ago`;
+  return new Date(iso).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+}
+
+// ---------- routing ----------
+window.addEventListener("hashchange", route);
+route();
+
+async function route() {
+  const hash = location.hash.slice(1) || "/";
+  if (!state.me) {
+    try {
+      state.me = await api("GET", "/api/me");
+    } catch {
+      state.me = null;
+    }
+  }
+  if (!state.me) {
+    closeNote();
+    state.shell = null;
+    return showAuth(hash === "/register" ? "register" : "login");
+  }
+  if (hash === "/login" || hash === "/register") return (location.hash = "#/");
+
+  if (!state.shell) showShell();
+  const m = hash.match(/^\/n\/([0-9a-f-]{36})$/);
+  if (m) openNote(m[1]);
+  else showEmpty();
+}
+
+// ---------- auth ----------
+function showAuth(mode) {
+  const r = render("tpl-auth");
+  const reg = mode === "register";
+  r.heading.textContent = reg ? "Create your account" : "Welcome back";
+  r.sub.textContent = reg ? "Write notes, share them, edit together." : "Sign in to your notes.";
+  r.nameRow.hidden = !reg;
+  r.submit.textContent = reg ? "Create account" : "Sign in";
+  r.switchText.textContent = reg ? "Already have an account?" : "New here?";
+  r.switchLink.textContent = reg ? "Sign in" : "Create an account";
+  r.switchLink.href = reg ? "#/login" : "#/register";
+  r.form.password.autocomplete = reg ? "new-password" : "current-password";
+
+  r.form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    r.error.hidden = true;
+    r.submit.disabled = true;
+    const f = r.form;
+    try {
+      const body = { email: f.email.value, password: f.password.value };
+      if (reg) body.name = f.name.value;
+      state.me = await api("POST", reg ? "/api/auth/register" : "/api/auth/login", body);
+      location.hash = "#/";
+      route();
+    } catch (err) {
+      r.error.textContent = err.message;
+      r.error.hidden = false;
+    } finally {
+      r.submit.disabled = false;
+    }
+  });
+  app.replaceChildren(r.root);
+  (reg ? r.form.name : r.form.email).focus();
+}
+
+// ---------- shell & list ----------
+function showShell() {
+  const r = render("tpl-shell");
+  state.shell = r;
+  r.meName.textContent = state.me.name;
+  r.meAvatar.replaceWith(avatar(state.me.name, state.me.id));
+  r.newNote.addEventListener("click", createNote);
+  r.search.addEventListener("input", () => {
+    state.filter = r.search.value.trim().toLowerCase();
+    renderList();
+  });
+  r.logout.addEventListener("click", async () => {
+    closeNote();
+    await api("POST", "/api/auth/logout", {}).catch(() => {});
+    state.me = null;
+    state.shell = null;
+    location.hash = "#/login";
+  });
+  app.replaceChildren(r.root);
+  loadNotes();
+}
+
+async function loadNotes() {
+  try {
+    state.notes = await api("GET", "/api/notes");
+    renderList();
+  } catch (err) {
+    if (err.status === 401) return signedOut();
+  }
+}
+
+function renderList() {
+  const list = state.shell?.list;
+  if (!list) return;
+  const active = location.hash.slice(4);
+  const f = state.filter;
+  const notes = state.notes.filter((n) => !f || n.title.toLowerCase().includes(f) || n.preview.toLowerCase().includes(f));
+  if (!notes.length) {
+    list.replaceChildren(el("p", "list-empty", f ? "No matching notes." : "No notes yet."));
+    return;
+  }
+  list.replaceChildren(...notes.map((n) => {
+    const a = el("a", "note-item" + (n.id === active ? " active" : ""));
+    a.href = `#/n/${n.id}`;
+    a.append(el("div", "t", n.title || "Untitled"), el("div", "p", n.preview || "No content"));
+    const d = el("div", "d", timeAgo(n.updatedAt));
+    if (n.role !== "owner") d.append(el("span", "tag", `from ${n.ownerName}`));
+    else if (n.shared) d.append(el("span", "tag", "shared"));
+    a.append(d);
+    return a;
+  }));
+}
+
+async function createNote() {
+  try {
+    const { id } = await api("POST", "/api/notes", {});
+    state.notes.unshift({ id, title: "", preview: "", role: "owner", ownerName: state.me.name, updatedAt: new Date().toISOString() });
+    location.hash = `#/n/${id}`;
+  } catch (err) {
+    if (err.status === 401) signedOut();
+  }
+}
+
+function showEmpty() {
+  closeNote();
+  const r = render("tpl-empty");
+  r.create.addEventListener("click", createNote);
+  state.shell.main.replaceChildren(r.root);
+  state.shell.root.classList.remove("has-note");
+  renderList();
+}
+
+function signedOut() {
+  closeNote();
+  state.me = null;
+  state.shell = null;
+  location.hash = "#/login";
+  route();
+}
+
+// ---------- editor ----------
+function closeNote() {
+  state.unbind.forEach((f) => f());
+  state.unbind = [];
+  state.session?.close();
+  state.session = null;
+}
+
+async function openNote(id) {
+  if (state.session?.noteId === id) return;
+  closeNote();
+  const shell = state.shell;
+  shell.root.classList.add("has-note");
+  const r = render("tpl-editor");
+  shell.main.replaceChildren(r.root);
+  renderList();
+
+  let meta;
+  try {
+    meta = await api("GET", `/api/notes/${id}`);
+  } catch (err) {
+    if (err.status === 401) return signedOut();
+    r.status.textContent = "";
+    r.banner.textContent = err.status === 404 ? "This note doesn't exist or you no longer have access." : err.message;
+    r.banner.hidden = false;
+    return;
+  }
+  if (location.hash !== `#/n/${id}`) return; // navigated away meanwhile
+
+  r.meta.textContent = meta.role === "owner" ? "You own this note" : `Shared by ${meta.ownerName}`;
+  r.del.hidden = meta.role !== "owner";
+  r.back.addEventListener("click", () => (location.hash = "#/"));
+  r.share.addEventListener("click", () => openShare(meta));
+  r.del.addEventListener("click", async () => {
+    if (!confirm("Delete this note for everyone? This can't be undone.")) return;
+    await api("DELETE", `/api/notes/${id}`).catch((e) => alert(e.message));
+    state.notes = state.notes.filter((n) => n.id !== id);
+    location.hash = "#/";
+  });
+
+  const session = new NoteSession(id, {
+    onStatus: (s) => (r.status.textContent = s),
+    onPresence: (users) => {
+      const others = users.filter((u) => u.id !== state.me.id);
+      r.presence.replaceChildren(...others.map((u) => avatar(u.name, u.id)));
+      r.presence.title = others.length ? `Also here: ${others.map((u) => u.name).join(", ")}` : "";
+    },
+    onSynced: () => {
+      r.title.disabled = r.body.disabled = false;
+      if (!session.title.length && !session.body.length) r.title.focus();
+    },
+    onFatal: (reason) => {
+      r.title.disabled = r.body.disabled = true;
+      r.status.textContent = "Disconnected";
+      r.banner.textContent = reason;
+      r.banner.hidden = false;
+    },
+  });
+  state.session = session;
+  state.unbind.push(bindText(session.title, r.title, session.undo), bindText(session.body, r.body, session.undo));
+
+  // Keep the sidebar entry live while editing.
+  const syncListEntry = () => {
+    const n = state.notes.find((x) => x.id === id);
+    if (!n) return;
+    n.title = session.title.toString();
+    n.preview = session.body.toString().slice(0, 160).replace(/\s+/g, " ");
+    n.updatedAt = new Date().toISOString();
+    clearTimeout(syncListEntry.t);
+    syncListEntry.t = setTimeout(renderList, 300);
+  };
+  session.doc.on("update", syncListEntry);
+  r.title.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") { e.preventDefault(); r.body.focus(); }
+  });
+}
+
+// ---------- sharing ----------
+async function openShare(meta) {
+  const r = render("tpl-share");
+  document.body.append(r.root);
+  r.root.addEventListener("close", () => r.root.remove());
+  const isOwner = meta.role === "owner";
+  r.form.hidden = !isOwner;
+  r.hint.textContent = isOwner
+    ? "People you invite can view and edit this note in real time."
+    : `Only ${meta.ownerName} can invite people.`;
+
+  const showError = (msg) => { r.error.textContent = msg; r.error.hidden = !msg; };
+
+  const refresh = async () => {
+    let people;
+    try {
+      people = await api("GET", `/api/notes/${meta.id}/collaborators`);
+    } catch (e) {
+      return showError(e.message);
+    }
+    r.people.replaceChildren(...people.map((p) => {
+      const li = el("li");
+      const who = el("div", "who");
+      who.append(el("div", null, p.id === state.me.id ? `${p.name} (you)` : p.name), el("div", null, p.email));
+      li.append(avatar(p.name, p.id), who);
+      if (p.role === "owner") li.append(el("span", "role", "Owner"));
+      else if (isOwner || p.id === state.me.id) {
+        const b = el("button", "btn ghost small danger", p.id === state.me.id ? "Leave" : "Remove");
+        b.addEventListener("click", async () => {
+          try {
+            await api("DELETE", `/api/notes/${meta.id}/collaborators/${p.id}`);
+            if (p.id === state.me.id) {
+              r.root.close();
+              state.notes = state.notes.filter((n) => n.id !== meta.id);
+              location.hash = "#/";
+            } else refresh();
+          } catch (e) { showError(e.message); }
+        });
+        li.append(b);
+      } else li.append(el("span", "role", "Editor"));
+      return li;
+    }));
+  };
+
+  r.form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    showError("");
+    const input = r.form.email;
+    try {
+      await api("POST", `/api/notes/${meta.id}/collaborators`, { email: input.value });
+      input.value = "";
+      const n = state.notes.find((x) => x.id === meta.id);
+      if (n) n.shared = true;
+      refresh();
+    } catch (err) { showError(err.message); }
+  });
+
+  r.root.showModal();
+  if (isOwner) r.form.email.focus();
+  refresh();
+}
