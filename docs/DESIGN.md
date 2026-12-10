@@ -7,7 +7,7 @@
 | | |
 |---|---|
 | Status | v1 implemented |
-| Last updated | 2026-12-10 (sign-in opens the latest note) |
+| Last updated | 2026-12-10 (AWS guide: every placeholder explained) |
 | Repo | https://github.com/atulcodes/Shared_Notes_App |
 
 ---
@@ -868,6 +868,11 @@ production they are JSON lines on stdout, collected by CloudWatch Logs.
 | 2026-12-10 | Landing on `#/` opens the latest note, or creates one empty note when there are none | An empty screen asked the user to pick or create before doing anything. Creating at most one note keeps it cheap: the new note is then the latest, so later landings reuse it instead of piling up empty notes |
 
 ## 13. Changelog
+
+* **2026-12-10.** Docs: `DEPLOY_AWS.md` now explains placeholders up
+  front and, at every step with any, lists each one, how many times it
+  appears and where its value comes from (a table in Part 9b). The
+  database secret placeholder is now `<DB_SECRET_ARN>` everywhere.
 
 * **2026-12-10.** The empty "Select a note, or Create a note" screen is
   gone. Signing in (or any visit to `#/`) opens the user's most recently

@@ -34,10 +34,21 @@ the budget alert in Part 0b first, whatever the length.
 >   `ap-south-1`**. Check the region selector at the top right of the
 >   console before every part (Route 53 and IAM are global and show
 >   "Global" instead).
-> * `yourdomain.in` stands for the domain you buy in Part 0, and
->   `notes.yourdomain.in` for the app's address. Replace them, and
->   `<ACCOUNT_ID>` (top-right menu → your account ID) and the other `<…>`
->   values, with your own.
+> * **Placeholders.** Text in angle brackets, like `<ACCOUNT_ID>`, stands
+>   for a value of your own. Replace the whole thing, brackets included:
+>   `arn:aws:iam::<ACCOUNT_ID>:role/x` becomes
+>   `arn:aws:iam::123456789012:role/x`. Each step that has placeholders
+>   lists them, how many times each appears and where its value comes
+>   from. Before saving, search the text for `<` (Cmd+F / Ctrl+F): nothing
+>   should be left, except where a step says otherwise.
+>   * `<ACCOUNT_ID>` is your 12-digit AWS account ID: click your account
+>     name at the top right of the console. It is shown with dashes
+>     (`1234-5678-9012`); type it **without** them (`123456789012`).
+>   * `yourdomain.in` stands for the domain you buy in Part 0, and
+>     `notes.yourdomain.in` for the app's address. Replace them wherever
+>     they appear in text you paste.
+>   * Values you copy from the console (marked 📋) already contain your
+>     account ID: AWS fills it in, so there is nothing to replace in them.
 > * Keep a scratch note open: you'll copy several values (marked 📋)
 >   between steps.
 > * **Set up from an earlier version of this guide** (deploy on every
@@ -120,8 +131,9 @@ behind after a teardown.
 2. **Repository name:** `shared-notes`. Set image tag mutability to
    **Immutable**: each image is tagged with its git commit, so a tag must
    never change. Leave encryption as AES-256.
-3. Click **Create**. 📋 Copy the **URI**
-   (`<ACCOUNT_ID>.dkr.ecr.ap-south-1.amazonaws.com/shared-notes`).
+3. Click **Create**. 📋 Copy the **URI**. It looks like
+   `123456789012.dkr.ecr.ap-south-1.amazonaws.com/shared-notes`, with your
+   account ID already in it. This is `<ECR_URI>` in Part 9b.
 
 ## Part 2: Let GitHub Actions deploy without stored keys (OIDC)
 
@@ -165,7 +177,11 @@ behind after a teardown.
    → **Update policy**. (A job that runs in a GitHub *environment* presents
    that environment, not the branch, to AWS.)
 6. Open the role → **Permissions** → **Add permissions → Create inline
-   policy** → **JSON**, and paste this (replace the placeholders):
+   policy** → **JSON**, and paste this. Replace **`<ACCOUNT_ID>`** with
+   your 12-digit account ID, without dashes. It appears **3 times**: in
+   the `ecr:…` resource, the `ecs:UpdateService` resource and the
+   `iam:PassRole` resource. Nothing else changes. Searching for `<` should
+   then find nothing.
 
    ```json
    {
@@ -204,7 +220,9 @@ behind after a teardown.
    revision that points at the new image (ECS doesn't allow narrowing
    those two actions to one resource).
 7. **Policy name:** `deploy` → **Create policy**.
-8. 📋 Copy the role **ARN** (`arn:aws:iam::<ACCOUNT_ID>:role/shared-notes-github-deploy`).
+8. 📋 Copy the role **ARN** from the top of the role's page. It looks like
+   `arn:aws:iam::123456789012:role/shared-notes-github-deploy`, with your
+   account ID already in it.
 
 ### 2c. Create the `production` environment on GitHub, then push the first image
 
@@ -228,7 +246,8 @@ behind after a teardown.
    `main` → **Run workflow**. It first checks that CI passed for that
    commit, so wait for the **ci** run on `main` to be green.
 6. When it's green, open the image in ECR. 📋 Copy its **image tag** (the
-   40-character commit ID); the task definition in Part 9b starts from it.
+   40-character commit ID). This is `<IMAGE_TAG>` in Part 9b, where the
+   task definition starts from it.
    The ECS steps are skipped until Part 10b.
 
 ## Part 3: Security groups (firewall rules)
@@ -275,10 +294,13 @@ this order**, because each rule refers to the group before it.
 7. Click **Create database**. It takes about 10 minutes. You can continue
    with Parts 5–8 meanwhile.
 8. When the status is *Available*, open `notes-db` and copy two values:
-   * 📋 **Endpoint**, from *Connectivity & security*
-     (`notes-db.xxxx.ap-south-1.rds.amazonaws.com`).
-   * 📋 **Secret ARN**, from *Configuration* → *Master credentials ARN*
-     (`arn:aws:secretsmanager:ap-south-1:<ACCOUNT_ID>:secret:rds!db-…`).
+   * 📋 **Endpoint**, from *Connectivity & security*, like
+     `notes-db.abc123xyz.ap-south-1.rds.amazonaws.com`. This is
+     `<DB_ENDPOINT>` in Part 9b.
+   * 📋 **Secret ARN**, from *Configuration* → *Master credentials ARN*,
+     like `arn:aws:secretsmanager:ap-south-1:123456789012:secret:rds!db-…`.
+     Copy it whole, to the end. This is `<DB_SECRET_ARN>` in Parts 5 and
+     9b.
 
 ## Part 4b: Email for activation and password resets (Amazon SES)
 
@@ -322,7 +344,10 @@ it's opened), a **confirmation link** when someone changes their email, and
    * Add the key/value pairs `username` → SMTP user name and `password` →
      SMTP password.
    * Secret name: `shared-notes/smtp` → **Store**.
-   * 📋 Copy its **ARN** (`<SMTP_SECRET_ARN>`).
+   * 📋 Open the secret and copy its **Secret ARN**, like
+     `arn:aws:secretsmanager:ap-south-1:123456789012:secret:shared-notes/smtp-AbCdEf`
+     (AWS adds the 6-character ending). This is `<SMTP_SECRET_ARN>` in
+     Parts 5 and 9b.
 
 ## Part 5: Task execution role (lets ECS pull the image and read the DB secret)
 
@@ -334,7 +359,11 @@ it's opened), a **confirmation link** when someone changes their email, and
    * Attach the managed policy `AmazonECSTaskExecutionRolePolicy` →
      **Next**.
    * Name it `ecsTaskExecutionRole` → **Create role**.
-3. Open the role → **Add permissions → Create inline policy → JSON**:
+3. Open the role → **Add permissions → Create inline policy → JSON**, and
+   paste this. Replace the two placeholders, once each, keeping the
+   quotes around them:
+   * `<DB_SECRET_ARN>`: the database secret ARN from Part 4, step 8.
+   * `<SMTP_SECRET_ARN>`: the SMTP secret ARN from Part 4b.
 
    ```json
    {
@@ -343,13 +372,15 @@ it's opened), a **confirmation link** when someone changes their email, and
        {
          "Effect": "Allow",
          "Action": "secretsmanager:GetSecretValue",
-         "Resource": ["<SECRET_ARN_FROM_PART_4>", "<SMTP_SECRET_ARN>"]
+         "Resource": ["<DB_SECRET_ARN>", "<SMTP_SECRET_ARN>"]
        }
      ]
    }
    ```
 4. Name it `read-notes-secrets` → **Create policy**.
-5. 📋 Copy the role ARN (`arn:aws:iam::<ACCOUNT_ID>:role/ecsTaskExecutionRole`).
+5. 📋 Copy the role ARN from the top of the role's page
+   (`arn:aws:iam::123456789012:role/ecsTaskExecutionRole`, with your
+   account ID).
 
 ## Part 6: Log group
 
@@ -367,7 +398,8 @@ Useful queries (**CloudWatch** → **Logs Insights**, log group
 fields @timestamp, msg, err, request_id, user_id | filter level = "ERROR" | sort @timestamp desc
 
 # Everything that happened in one request (a user can read the ID from the
-# X-Request-Id response header in their browser's devtools)
+# X-Request-Id response header in their browser's devtools; replace <id>
+# with it, keeping the quotes)
 fields @timestamp, level, msg | filter request_id = "<id>" | sort @timestamp asc
 
 # Slowest API requests
@@ -450,20 +482,34 @@ Click **Create**.
 
 1. Go to **ECS** → **Task definitions** → **Create new task definition** →
    **Create new task definition with JSON**.
-2. Replace everything with the JSON below and fill in the `<…>` values,
-   including `<SMTP_SECRET_ARN>` from Part 4b.
+2. Replace everything with the JSON below, then fill in these values.
+   Keep the quotes around each one.
 
+   | Replace | With | Times |
+   |---|---|---|
+   | `<ACCOUNT_ID>` | your 12-digit account ID, no dashes | 1 |
+   | `<ECR_URI>` | the repository URI from Part 1 | 1 |
+   | `<IMAGE_TAG>` | the image tag (commit ID) from Part 2c, step 6 | 1 |
+   | `<DB_ENDPOINT>` | the database endpoint from Part 4, step 8 | 1 |
+   | `<DB_SECRET_ARN>` | the database secret ARN from Part 4, step 8 | 2 |
+   | `<SMTP_SECRET_ARN>` | the SMTP secret ARN from Part 4b | 2 |
+   | `<YOUR_EMAIL>` | the email you'll register your admin account with | 1 |
+   | `notes.yourdomain.in` | the app's address (`APP_BASE_URL`) | 1 |
+   | `yourdomain.in` | your domain, in `MAIL_FROM` | 1 |
+
+   * `<ECR_URI>:<IMAGE_TAG>` ends up like
+     `123456789012.dkr.ecr.ap-south-1.amazonaws.com/shared-notes:3f9c2e1…` (the full 40-character ID).
+     Later deploys create new revisions of this task definition with the
+     new image, keeping everything else.
+   * Each secret line keeps its ending:
+     `"<DB_SECRET_ARN>:username::"` becomes
+     `"arn:aws:secretsmanager:…:secret:rds!db-…:username::"`.
    * `APP_BASE_URL` is the address people use (it goes into activation,
-     email-change and reset emails).
-     Without a domain, use `http://<ALB DNS>`.
+     email-change and reset emails). Without a domain, use `http://`
+     followed by the load balancer's DNS name from Part 8b, step 8.
    * `MAIL_FROM` must use the domain or address you verified in SES.
-
-   The other values to fill in:
-   * `<ECR_URI>` from Part 1 and `<IMAGE_TAG>` from Part 2c. Later
-     deploys create new revisions of this task definition with the new
-     image, keeping everything else.
-   * `<DB_ENDPOINT>` and `<SECRET_ARN>` from Part 4.
-   * `ap-south-1` and `<ACCOUNT_ID>`.
+     Its `<` and `>` are part of the email format: keep them. Searching
+     for `<` should find only that line.
 3. Set `SECURE_COOKIES` to `"false"` **only** if you skipped HTTPS.
    * `LOG_LEVEL` can be `debug` while you investigate a problem (more
      detail, more log volume), then back to `info`. Changing it means a new
@@ -503,8 +549,8 @@ Click **Create**.
         { "name": "UNACTIVATED_ACCOUNT_TTL_DAYS", "value": "7" }
       ],
       "secrets": [
-        { "name": "DB_USER", "valueFrom": "<SECRET_ARN>:username::" },
-        { "name": "DB_PASSWORD", "valueFrom": "<SECRET_ARN>:password::" },
+        { "name": "DB_USER", "valueFrom": "<DB_SECRET_ARN>:username::" },
+        { "name": "DB_PASSWORD", "valueFrom": "<DB_SECRET_ARN>:password::" },
         { "name": "SMTP_USERNAME", "valueFrom": "<SMTP_SECRET_ARN>:username::" },
         { "name": "SMTP_PASSWORD", "valueFrom": "<SMTP_SECRET_ARN>:password::" }
       ],
@@ -638,8 +684,9 @@ within a few minutes.
 
 ## Part 12: Verify
 
-1. Open `https://notes.yourdomain.in/healthz` (or
-   `http://<ALB DNS>/healthz`). You should see `{"ok":true,…}`.
+1. Open `https://notes.yourdomain.in/healthz` (with your domain), or, if
+   you have none, `http://` + the load balancer's DNS name (Part 8b) +
+   `/healthz`. You should see `{"ok":true,…}`.
 2. Open the site and register **two** accounts, using a second browser or a
    private window for the second one. Registration needs a **username and
    an email**; accounts then sign in with the username.
