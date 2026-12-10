@@ -86,7 +86,7 @@ func (c *Client) enqueue(f Frame) {
 
 type Store interface {
 	LoadDoc(ctx context.Context, noteID string) ([]byte, int64, []store.Update, error)
-	AppendUpdate(ctx context.Context, noteID string, data []byte) (int64, error)
+	AppendUpdate(ctx context.Context, noteID string, userID int64, data []byte) (int64, error)
 	SaveSnapshot(ctx context.Context, noteID string, seq int64, ydoc []byte, title, preview string) (bool, error)
 }
 
@@ -118,6 +118,7 @@ type Hub struct {
 	snapshotSeq int64
 	updates     []store.Update
 	lastSeq     int64
+	lastEditor  store.User // who made the latest update through this hub; ID 0 = none yet
 	clients     map[*Client]struct{}
 }
 
@@ -187,6 +188,9 @@ func (h *Hub) joinLocked(ctx context.Context, c *Client) error {
 	for _, u := range h.updates {
 		initial = append(initial, binFrame(MsgUpdate, u.Seq, u.Data))
 	}
+	if h.lastEditor.ID != 0 { // so the next update from them is attributed right
+		initial = append(initial, editedFrame(h.lastEditor))
+	}
 	c.Initial = append(initial, jsonFrame(map[string]any{"type": "synced", "seq": h.lastSeq, "canEdit": c.CanEdit()}))
 	h.clients[c] = struct{}{}
 	h.broadcastPresenceLocked()
@@ -238,20 +242,37 @@ func (h *Hub) ApplyUpdate(ctx context.Context, from *Client, data []byte) error 
 	if !from.CanEdit() {
 		return ErrReadOnly
 	}
-	seq, err := h.m.store.AppendUpdate(ctx, h.noteID, data)
+	seq, err := h.m.store.AppendUpdate(ctx, h.noteID, from.User.ID, data)
 	if err != nil {
 		return err
 	}
 	h.updates = append(h.updates, store.Update{Seq: seq, Data: data})
 	h.lastSeq = seq
 	from.enqueue(binFrame(MsgAck, seq, nil))
+	// Tell the others who is editing, only when that changes (not with every
+	// keystroke batch), and always before the update it applies to.
+	var edited *Frame
+	if from.User.ID != h.lastEditor.ID {
+		h.lastEditor = from.User
+		f := editedFrame(from.User)
+		edited = &f
+	}
 	f := binFrame(MsgUpdate, seq, data)
 	for cl := range h.clients {
 		if cl != from {
+			if edited != nil {
+				cl.enqueue(*edited)
+			}
 			cl.enqueue(f)
 		}
 	}
 	return nil
+}
+
+// editedFrame says who made the updates that follow it, until the next
+// one. Collaborators already see each other's name and username.
+func editedFrame(u store.User) Frame {
+	return jsonFrame(map[string]any{"type": "edited", "user": map[string]any{"id": u.ID, "name": u.Name, "username": u.Username}})
 }
 
 // ApplySnapshot stores a client-produced compaction covering updates <= seq.

@@ -8,6 +8,7 @@ import { PERM, can, state } from "/state.js";
 import { removeListEntry, renderList, updateListEntry } from "/views/list.js";
 import { handleAuthError } from "/views/session.js";
 import { saveStatus } from "/views/save-status.js";
+import { renderTimes } from "/views/note-times.js";
 import { openShare } from "/views/share.js";
 import { showInMain } from "/views/shell.js";
 
@@ -37,6 +38,10 @@ export async function openNote(id) {
   if (location.hash !== `#/n/${id}`) return; // navigated away meanwhile
 
   r.meta.textContent = describeAccess(meta, meta.canEdit);
+  const me = { id: state.me.id, name: state.me.name, username: state.me.username };
+  const showTimes = () => renderTimes(r.times, meta, me);
+  showTimes();
+  const tick = setInterval(showTimes, 30 * 1000); // "just now" → "1 min ago" …
   // Viewers can read, select and copy, but not type.
   const applyAccess = (canEdit) => {
     r.title.readOnly = r.body.readOnly = !canEdit;
@@ -64,6 +69,13 @@ export async function openNote(id) {
     canEdit: meta.canEdit,
     onAccess: applyAccess,
     onStatus: setStatus,
+    // A live edit, here (user null) or by someone else: "Edited just now by …".
+    onEdited: (user) => {
+      meta.updatedAt = new Date().toISOString();
+      meta.updatedBy = user || me;
+      showTimes();
+      updateListEntry(id, { updatedAt: meta.updatedAt, updatedBy: meta.updatedBy });
+    },
     onPresence: (users) => {
       const others = users.filter((u) => u.id !== state.me.id);
       r.presence.replaceChildren(...others.map((u) => avatar(u.name, u.id)));
@@ -86,7 +98,6 @@ export async function openNote(id) {
     updateListEntry(id, {
       title: session.title.toString(),
       preview: session.body.toString().slice(0, 160).replace(/\s+/g, " "),
-      updatedAt: new Date().toISOString(),
     });
     clearTimeout(refresh);
     refresh = setTimeout(renderList, 300);
@@ -97,5 +108,6 @@ export async function openNote(id) {
     bindText(session.title, r.title, session.undo),
     bindText(session.body, r.body, session.undo),
     () => clearTimeout(refresh),
+    () => clearInterval(tick),
   ]);
 }

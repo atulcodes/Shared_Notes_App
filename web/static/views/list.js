@@ -1,6 +1,8 @@
 // The sidebar note list.
 import * as api from "/api.js";
-import { el, timeAgo } from "/dom.js";
+import { el } from "/dom.js";
+import { friendlyTime } from "/time.js";
+import { editorName, timesTooltip } from "/views/note-times.js";
 import { navigate } from "/router.js";
 import { state } from "/state.js";
 import { handleAuthError } from "/views/session.js";
@@ -28,7 +30,11 @@ export function renderList() {
     const a = el("a", "note-item" + (n.id === active ? " active" : ""));
     a.href = `#/n/${n.id}`;
     a.append(el("div", "t", n.title || "Untitled"), el("div", "p", n.preview || "No content"));
-    const d = el("div", "d", timeAgo(n.updatedAt));
+    a.title = timesTooltip(n, state.me);
+    // "5 min ago by Bob": the editor is named when it's someone else.
+    const who = editorName(n, state.me);
+    const d = el("div", "d");
+    d.append(el("span", "when", `${friendlyTime(n.updatedAt)}${who && who !== "you" ? ` by ${who}` : ""}`));
     if (n.role !== "owner") d.append(el("span", "tag", `from ${n.ownerName}`));
     else if (n.shared) d.append(el("span", "tag", "shared"));
     a.append(d);
@@ -39,7 +45,8 @@ export function renderList() {
 export async function createNote() {
   try {
     const { id } = await api.notes.create();
-    state.notes.unshift({ id, title: "", preview: "", role: "owner", ownerName: state.me.name, updatedAt: new Date().toISOString() });
+    const now = new Date().toISOString();
+    state.notes.unshift({ id, title: "", preview: "", role: "owner", ownerName: state.me.name, shared: false, createdAt: now, updatedAt: now, updatedBy: null });
     navigate(`#/n/${id}`);
   } catch (err) {
     handleAuthError(err);

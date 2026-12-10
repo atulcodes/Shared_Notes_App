@@ -7,7 +7,7 @@
 | | |
 |---|---|
 | Status | v1 implemented |
-| Last updated | 2026-12-10 (resizable sidebar) |
+| Last updated | 2026-12-10 (created / last edited, and by whom) |
 | Repo | https://github.com/atulcodes/Shared_Notes_App |
 
 ---
@@ -117,6 +117,16 @@ flowchart LR
     the sign-in screens errors sit below the button; the auth card and
     dialogs are top-anchored so they only grow downwards; the editor
     banner floats over the bottom edge. The UI test checks this
+  * **Created and last edited** (`time.js`, `views/note-times.js`): the
+    editor shows "Created … · Edited … by …" under the access line, both
+    on fixed, non-wrapping lines; the sidebar shows "5 min ago by Bob".
+    Times are friendly and local ("just now", "today at 2:05 pm",
+    "yesterday at …", a weekday, then a date), exact on hover, and
+    refreshed every 30 s (editor) / 60 s (list). The editor is named on
+    shared notes ("you" for your own edits); on a private note it is
+    always you, so it is left out. Someone else's edit is always named.
+    Live edits update it as they happen (`NoteSession` `onEdited`, from
+    the `edited` frame); the backlog sent on (re)connecting doesn't count
   * **Resizable sidebar** (`views/sidebar-resize.js`): drag its right
     edge (200–520 px, never more than half the window), or focus the
     handle (`role="separator"`) and use ←/→ (Shift for bigger steps),
@@ -175,7 +185,8 @@ users(id, username CITEXT UNIQUE, email CITEXT, email_verified_at, name NULL, pa
 email_verifications(token_hash PK, user_id → users, email, expires_at, created_at)
 password_resets(token_hash PK, user_id → users, expires_at, created_at)
 sessions(token_hash PK, user_id → users, expires_at, created_at)
-notes(id UUID, owner_id → users, title, preview ≤ 200 chars, ydoc BYTEA, snapshot_seq, created_at, updated_at)
+notes(id UUID, owner_id → users, title, preview ≤ 200 chars, ydoc BYTEA, snapshot_seq, created_at, updated_at,
+      updated_by → users NULL)
 note_access(note_id → notes, user_id → users, role ∈ {editor, viewer}, created_at, PK(note_id,user_id))
 note_updates(seq BIGSERIAL PK, note_id → notes, data BYTEA, created_at)
 ```
@@ -203,9 +214,21 @@ note_updates(seq BIGSERIAL PK, note_id → notes, data BYTEA, created_at)
   * indexes exist only for queries that use them (`notes_owner_idx`,
     `users_verified_email_key`, `users_unactivated_idx`, …).
   * Deliberate derived data: `title` and `preview` (above), and
-    `updated_at` for sorting. The server can't derive them from Yjs bytes.
+    `updated_at` / `updated_by` (the latest edit). The server can't derive
+    them from Yjs bytes.
+* **Created and last edited** (migration `007`). `created_at` is when the
+  owner created the note (its creator is `owner_id`). Every stored update
+  sets `updated_at` and `updated_by` (the editor's user ID) in the same
+  statement that inserts it. `updated_by` is the one fact added: it can't
+  be derived, because `note_updates` never recorded an author and
+  compaction deletes those rows anyway. The editor's name is never
+  copied; readers join `users`. `NULL` means unknown: edits before the
+  migration (the owner would be a guess) or a deleted account (`ON DELETE
+  SET NULL`). `notes_updated_by_idx` (partial, non-NULL) serves that
+  foreign key when users are deleted, including the batched cleanup.
 * Deleting a note cascades to its access rows and updates. Deleting a user
-  cascades to their sessions, tokens, notes and access rows.
+  cascades to their sessions, tokens, notes and access rows, and clears
+  their `updated_by` on other people's notes.
 * Migrations are embedded SQL files applied at startup, guarded by an
   advisory lock (`schema_migrations` table), and logged.
 
@@ -226,6 +249,11 @@ Text frames carry JSON:
 * `{"type":"synced","seq","canEdit"}` marks the end of the initial state
   and says whether this connection may edit.
 * `{"type":"presence","users":[{id,name}]}` lists who is connected.
+* `{"type":"edited","user":{id,name,username}}` says who made the updates
+  that follow it. The hub sends it only when the editor changes (never
+  to the editor themselves), always just before that editor's update, and
+  in the initial state of anyone joining (before `synced`). Clients use
+  it for "Edited just now by Bob" without a frame per keystroke batch.
 * `{"type":"access","canEdit"}` tells a connected user that the owner
   changed their access; the editor locks or unlocks in place.
 * The client sends `{"type":"snapshot","seq","title","preview","state"}`
@@ -519,9 +547,9 @@ activation link") before they can use the app. Admins keep their type.
 | `POST /api/auth/logout` | any | End the session |
 | `GET /api/me` | user | Current user: `{id,username,email,emailVerified,name,userType,permissions[]}` (login and reset return the same) |
 | `PUT /api/me/email` `{email,password}` | user | Request an email change (needs the current password) → `202 {message}`. The link goes to the new address; the email changes when it's opened. 429 within the cooldown |
-| `GET /api/notes` | user | Notes I own or that are shared with me (title, preview, role, shared) |
+| `GET /api/notes` | user | Notes I own or that are shared with me (title, preview, role, shared, `createdAt`, `updatedAt`, `updatedBy` `{id,name,username}` or null) |
 | `POST /api/notes` | user | Create a note → `{id}` |
-| `GET /api/notes/{id}` | owner/collaborator/`notes:all` | Metadata, my role (`owner`, `editor`, `viewer`, or `admin` when access comes only from `notes:all`) and `canEdit` |
+| `GET /api/notes/{id}` | owner/collaborator/`notes:all` | Metadata, my role (`owner`, `editor`, `viewer`, or `admin` when access comes only from `notes:all`), `canEdit`, `shared`, `createdAt`, `updatedAt` and `updatedBy` (as in the list) |
 | `DELETE /api/notes/{id}` | owner/`notes:all` | Delete the note for everyone |
 | `GET /api/notes/{id}/collaborators` | owner/collaborator/`notes:all` | The owner first, then collaborators: `{id,username,name,role}`, with no email |
 | `POST /api/notes/{id}/collaborators` `{username,role?}` | owner/`notes:all` | Share with an active user **by username** (a leading `@` is allowed). `role` is `editor` (can view and edit, the default) or `viewer` (can view) |
@@ -799,6 +827,9 @@ production they are JSON lines on stdout, collected by CloudWatch Logs.
 | 2026-12-10 | Admin access to private notes is logged, not blocked | "Admin has all permissions" was the requirement; the audit log gives accountability |
 | 2026-12-10 | Live username availability checked by the server, not by rules copied into the browser | One source of truth for the format and messages; the form just debounces and displays. Suggestions are checked in the same query, so every one offered is free |
 | 2026-12-10 | Availability check allowed despite revealing that a username exists | Usernames are already public: sharing is by username and registering a taken one says so. The separate rate limit keeps it from being a fast enumeration tool |
+| 2026-12-10 | Store the last editor as `notes.updated_by`, beside `updated_at` | The user wanted "edited by whom" on shared notes, without denormalising. It's one fact the server can't derive (updates carry no author and are compacted away); names come from `users` by join. `NULL` for history rather than guessing the owner |
+| 2026-12-10 | Announce the editor with an `edited` frame only when it changes, instead of an author field on every update | Keeps the binary update frame and its hot path unchanged, and costs one small frame per change of typist rather than per keystroke batch |
+| 2026-12-10 | Name the editor only on shared notes | On a private note it is always you, so "by you" is noise; on shared notes it's the point |
 | 2026-12-10 | Sidebar width set through the CSSOM (`style.setProperty("--sidebar-w")`) | The CSP (`style-src 'self'`) forbids `style=""` markup but not the CSSOM, and one custom property keeps the layout itself in `styles.css`. Stored per browser like the theme: a display preference the server doesn't need |
 | 2026-12-10 | Reserve space for messages and anchor cards to the top, instead of inserting messages into the flow | The user's request: fields and buttons jumped when an error or suggestions appeared, and a vertically centred card moved at both edges. Reserved slots cost one line of spacing; growth, when unavoidable, only happens below what the user is using |
 | 2026-12-10 | Theme choice (System, Light, Dark) stored in the browser, not in the database | It is a per-device display preference, needed before sign-in and before the first paint (no flash). The server stores nothing it doesn't need (normalised-schema rule) |
@@ -812,6 +843,13 @@ production they are JSON lines on stdout, collected by CloudWatch Logs.
 
 ## 13. Changelog
 
+* **2026-12-10.** Created and last edited, and by whom: the editor shows
+  "Created … · Edited … by …" (live, with exact times on hover) and the
+  sidebar "5 min ago by Bob" on shared notes. Migration `007` adds
+  `notes.updated_by`; `GET /api/notes` and `GET /api/notes/{id}` return
+  `createdAt` and `updatedBy` (and `shared` on the latter); the hub sends
+  `edited` frames. Opening a note no longer marks it "just now" in the
+  sidebar. Admin lists use the same friendly times.
 * **2026-12-10.** Resizable sidebar: drag its edge, or use the keyboard on
   the handle; double-click resets. Remembered per browser.
 * **2026-12-10.** No layout shift: error and status messages, username

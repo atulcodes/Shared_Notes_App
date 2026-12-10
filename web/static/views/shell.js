@@ -23,6 +23,8 @@ export function showShell() {
   r.logout.addEventListener("click", signOut);
   app.replaceChildren(r.root);
   loadNotes();
+  // Keep "5 min ago" in the list true while the app stays open.
+  const clock = setInterval(() => (r.root.isConnected ? renderList() : clearInterval(clock)), 60 * 1000);
 }
 
 // showInMain puts a view in the main pane. `focused` hides the sidebar on

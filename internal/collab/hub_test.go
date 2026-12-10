@@ -20,6 +20,7 @@ type fakeStore struct {
 	snapSeq  int64
 	updates  []store.Update
 	appendFn func() error
+	editors  []int64 // author of each appended update, in order
 }
 
 func (f *fakeStore) LoadDoc(ctx context.Context, id string) ([]byte, int64, []store.Update, error) {
@@ -28,7 +29,7 @@ func (f *fakeStore) LoadDoc(ctx context.Context, id string) ([]byte, int64, []st
 	return f.snap, f.snapSeq, append([]store.Update(nil), f.updates...), nil
 }
 
-func (f *fakeStore) AppendUpdate(ctx context.Context, id string, data []byte) (int64, error) {
+func (f *fakeStore) AppendUpdate(ctx context.Context, id string, userID int64, data []byte) (int64, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.appendFn != nil {
@@ -38,6 +39,7 @@ func (f *fakeStore) AppendUpdate(ctx context.Context, id string, data []byte) (i
 	}
 	f.seq++
 	f.updates = append(f.updates, store.Update{Seq: f.seq, Data: data})
+	f.editors = append(f.editors, userID)
 	return f.seq, nil
 }
 
@@ -342,5 +344,76 @@ func TestViewersCannotChangeTheNote(t *testing.T) {
 	}
 	if err := h.ApplyUpdate(ctx, viewer, []byte("z")); err != nil {
 		t.Fatalf("promoted viewer: %v", err)
+	}
+}
+
+// frames returns everything queued for c, as "u<seq>" for updates,
+// "a<seq>" for acks and "edited:<user id>" for edited frames.
+func frames(c *Client) (out []string) {
+	for {
+		select {
+		case f := <-c.Send:
+			out = append(out, describe(f))
+		default:
+			return out
+		}
+	}
+}
+
+func describe(f Frame) string {
+	if !f.Text {
+		kind := map[byte]string{MsgSnapshot: "s", MsgUpdate: "u", MsgAck: "a"}[f.Data[0]]
+		return fmt.Sprintf("%s%d", kind, binary.BigEndian.Uint64(f.Data[1:9]))
+	}
+	var m struct {
+		Type string
+		User struct{ ID int64 }
+	}
+	json.Unmarshal(f.Data, &m)
+	if m.Type == "edited" {
+		return fmt.Sprintf("edited:%d", m.User.ID)
+	}
+	return m.Type
+}
+
+func TestEditsRecordTheirAuthorAndAnnounceEditorChanges(t *testing.T) {
+	ctx := context.Background()
+	fs := &fakeStore{}
+	m := newTestManager(fs, 10)
+	a, b, watcher := NewClient(user(1), true), NewClient(user(2), true), NewClient(user(3), false)
+	h, _ := m.Join(ctx, "n", a)
+	m.Join(ctx, "n", b)
+	m.Join(ctx, "n", watcher)
+	frames(a)
+	frames(b)
+	frames(watcher)
+
+	for _, step := range []struct{ c *Client }{{a}, {a}, {b}, {a}} {
+		if err := h.ApplyUpdate(ctx, step.c, []byte("x")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if fmt.Sprint(fs.editors) != "[1 1 2 1]" {
+		t.Fatalf("store should record each update's author, got %v", fs.editors)
+	}
+	// Announced only when the editor changes, and before their update.
+	want := "[edited:1 u1 u2 edited:2 u3 edited:1 u4]"
+	if got := fmt.Sprint(frames(watcher)); got != want {
+		t.Fatalf("watcher got %s, want %s", got, want)
+	}
+	// The sender is never told about its own edits.
+	if got := fmt.Sprint(frames(a)); got != "[a1 a2 edited:2 u3 a4]" {
+		t.Fatalf("a got %s", got)
+	}
+
+	// Someone joining later learns the current editor before "synced".
+	late := NewClient(user(4), true)
+	m.Join(ctx, "n", late)
+	var initial []string
+	for _, f := range late.Initial {
+		initial = append(initial, describe(f))
+	}
+	if got := fmt.Sprint(initial); got != "[u1 u2 u3 u4 edited:1 synced]" {
+		t.Fatalf("late joiner got %s", got)
 	}
 }

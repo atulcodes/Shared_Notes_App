@@ -37,12 +37,13 @@ func (s *Store) LoadDoc(ctx context.Context, noteID string) (snapshot []byte, sn
 	return snapshot, snapshotSeq, updates, rows.Err()
 }
 
-// AppendUpdate durably records one Yjs update and returns its sequence number.
-func (s *Store) AppendUpdate(ctx context.Context, noteID string, data []byte) (int64, error) {
+// AppendUpdate durably records one Yjs update by userID and returns its
+// sequence number. The note's updated_at and updated_by change with it.
+func (s *Store) AppendUpdate(ctx context.Context, noteID string, userID int64, data []byte) (int64, error) {
 	var seq int64
 	err := s.pool.QueryRow(ctx, `
-		WITH touch AS (UPDATE notes SET updated_at = now() WHERE id = $1)
-		INSERT INTO note_updates(note_id, data) VALUES ($1, $2) RETURNING seq`, noteID, data).Scan(&seq)
+		WITH touch AS (UPDATE notes SET updated_at = now(), updated_by = $3 WHERE id = $1)
+		INSERT INTO note_updates(note_id, data) VALUES ($1, $2) RETURNING seq`, noteID, data, userID).Scan(&seq)
 	return seq, err
 }
 

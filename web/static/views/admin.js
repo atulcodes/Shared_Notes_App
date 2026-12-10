@@ -1,7 +1,8 @@
 // The admin panel: users and notes tabs. Each tab is data (TABS), so a new
 // tab is a new entry, not a change to the panel logic.
 import * as api from "/api.js";
-import { avatar, button, el, render, showMessage, timeAgo } from "/dom.js";
+import { avatar, button, el, render, showMessage } from "/dom.js";
+import { friendlyTime } from "/time.js";
 import { closeOpenNote } from "/live.js";
 import { USER_TYPES, state, typeLabel } from "/state.js";
 import { loadNotes, removeListEntry, renderList } from "/views/list.js";
@@ -40,7 +41,7 @@ const TABS = {
     row: (u, act) => {
       const title = el("div", null, u.name);
       if (u.userType !== "std") title.append(el("span", `badge ${u.userType}`, typeLabel(u.userType)));
-      const sub = `@${u.username} · ${u.email}${u.emailVerified ? "" : " (not activated)"} · joined ${timeAgo(u.createdAt)} · ${u.ownedNotes} owned · ${u.sharedWith} shared with them`;
+      const sub = `@${u.username} · ${u.email}${u.emailVerified ? "" : " (not activated)"} · joined ${friendlyTime(u.createdAt)} · ${u.ownedNotes} owned · ${u.sharedWith} shared with them`;
       if (u.id === state.me.id) return row(avatar(u.name, u.id), title, sub, [el("span", "role", "You")]);
       return row(avatar(u.name, u.id), title, sub, [
         typeSelect(u, (sel) => act(async () => {
@@ -63,7 +64,7 @@ const TABS = {
     placeholder: "Search title or owner",
     fetch: (search) => api.admin.notes(search),
     row: (n, act) => {
-      const sub = `${n.ownerName} (@${n.ownerUsername}) · ${n.editors} editor${n.editors === 1 ? "" : "s"} · ${timeAgo(n.updatedAt)}`;
+      const sub = `${n.ownerName} (@${n.ownerUsername}) · ${n.editors} editor${n.editors === 1 ? "" : "s"} · edited ${friendlyTime(n.updatedAt)}`;
       const open = el("a", "btn small ghost", "Open");
       open.href = `#/n/${n.id}`;
       return row(null, el("div", null, n.title || "Untitled"), sub, [

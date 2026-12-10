@@ -78,6 +78,8 @@ export function openShare(meta) {
   async function refresh() {
     try {
       const people = await api.notes.collaborators(meta.id);
+      meta.shared = people.length > 1; // the open note now names its editors (or stops)
+      updateListEntry(meta.id, { shared: meta.shared });
       r.people.replaceChildren(...people.map((p) => personRow(p, { manage, onRemove, onRoleChange })));
     } catch (e) {
       showError(e.message);
@@ -91,7 +93,6 @@ export function openShare(meta) {
     try {
       await api.notes.share(meta.id, username.value, role.value);
       username.value = "";
-      updateListEntry(meta.id, { shared: true });
       refresh();
     } catch (err) {
       showError(err.message);

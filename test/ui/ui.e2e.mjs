@@ -197,6 +197,8 @@ await bob.page.locator("[data-ref=meta]", { hasText: "you can view" }).waitFor()
 await ada.page.getByLabel("Note", { exact: true }).press("End");
 await ada.page.keyboard.type(" Gear ratio 3:1.");
 await bob.page.waitForFunction(() => document.querySelector("textarea.body").value.includes("Gear ratio 3:1."));
+// Created and last-edited, live, naming the editor on a shared note.
+await bob.page.locator("[data-ref=times]", { hasText: /^Created .* · Edited just now by Ada Lovelace$/ }).waitFor();
 console.log("✓ share by @username as Can view: read-only editor that updates live; emails hidden");
 
 // ---- the owner switches Bob to Can edit: his open editor unlocks ----
@@ -209,6 +211,9 @@ await bobBody.click();
 await bob.page.keyboard.press("End");
 await bob.page.keyboard.type(" Step two: steam.");
 await ada.page.waitForFunction(() => document.querySelector("textarea.body").value.includes("Step two: steam."));
+await ada.page.locator("[data-ref=times]", { hasText: "Edited just now by Bob Babbage" }).waitFor();
+await bob.page.locator("[data-ref=times]", { hasText: "Edited just now by you" }).waitFor();
+await ada.page.locator(".note-item", { hasText: "just now by Bob Babbage" }).waitFor(); // sidebar too
 await ada.page.locator(".presence .avatar").first().waitFor(); // Ada sees Bob is here
 console.log("✓ live co-editing once promoted to Can edit, presence avatars");
 

@@ -10,6 +10,13 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+// Person names a user to the people they share notes with: no email.
+type Person struct {
+	ID       int64  `json:"id"`
+	Name     string `json:"name"`
+	Username string `json:"username"`
+}
+
 type NoteSummary struct {
 	ID        string    `json:"id"`
 	Title     string    `json:"title"`
@@ -17,7 +24,9 @@ type NoteSummary struct {
 	Role      string    `json:"role"`
 	OwnerName string    `json:"ownerName"`
 	Shared    bool      `json:"shared"`
+	CreatedAt time.Time `json:"createdAt"`
 	UpdatedAt time.Time `json:"updatedAt"`
+	UpdatedBy *Person   `json:"updatedBy"` // who made the latest edit; null if unknown
 }
 
 type NoteMeta struct {
@@ -27,7 +36,29 @@ type NoteMeta struct {
 	CanEdit   bool      `json:"canEdit"` // set by the notes service`
 	OwnerID   int64     `json:"ownerId"`
 	OwnerName string    `json:"ownerName"`
+	Shared    bool      `json:"shared"` // anyone besides the owner has access
+	CreatedAt time.Time `json:"createdAt"`
 	UpdatedAt time.Time `json:"updatedAt"`
+	UpdatedBy *Person   `json:"updatedBy"`
+}
+
+// lastEditorCols selects the latest editor from users joined as "e"
+// (all NULL when unknown); scan them with lastEditor.
+var lastEditorCols = `e.id, ` + displayName("e") + `, e.username::text`
+
+// lastEditor scans lastEditorCols.
+type lastEditor struct {
+	id             *int64
+	name, username *string
+}
+
+func (l *lastEditor) dest() []any { return []any{&l.id, &l.name, &l.username} }
+
+func (l *lastEditor) person() *Person {
+	if l.id == nil {
+		return nil
+	}
+	return &Person{ID: *l.id, Name: *l.name, Username: *l.username}
 }
 
 // PreviewRunes is how much of a note's text is kept for list previews.
@@ -44,11 +75,12 @@ func (s *Store) ListNotes(ctx context.Context, userID int64) ([]NoteSummary, err
 			SELECT id AS note_id, 'owner' AS role FROM notes WHERE owner_id = $1
 			UNION ALL
 			SELECT note_id, role FROM note_access WHERE user_id = $1)
-		SELECT n.id::text, n.title, n.preview, m.role, `+displayName("o")+`, n.updated_at,
-		       EXISTS(SELECT 1 FROM note_access x WHERE x.note_id = n.id)
+		SELECT n.id::text, n.title, n.preview, m.role, `+displayName("o")+`, n.created_at, n.updated_at,
+		       EXISTS(SELECT 1 FROM note_access x WHERE x.note_id = n.id), `+lastEditorCols+`
 		FROM mine m
 		JOIN notes n ON n.id = m.note_id
 		JOIN users o ON o.id = n.owner_id
+		LEFT JOIN users e ON e.id = n.updated_by
 		ORDER BY n.updated_at DESC
 		LIMIT 500`, userID)
 	if err != nil {
@@ -58,9 +90,11 @@ func (s *Store) ListNotes(ctx context.Context, userID int64) ([]NoteSummary, err
 	out := []NoteSummary{}
 	for rows.Next() {
 		var n NoteSummary
-		if err := rows.Scan(&n.ID, &n.Title, &n.Preview, &n.Role, &n.OwnerName, &n.UpdatedAt, &n.Shared); err != nil {
+		var e lastEditor
+		if err := rows.Scan(append([]any{&n.ID, &n.Title, &n.Preview, &n.Role, &n.OwnerName, &n.CreatedAt, &n.UpdatedAt, &n.Shared}, e.dest()...)...); err != nil {
 			return nil, err
 		}
+		n.UpdatedBy = e.person()
 		n.Preview = strings.Join(strings.Fields(n.Preview), " ")
 		out = append(out, n)
 	}
@@ -72,18 +106,23 @@ func (s *Store) ListNotes(ctx context.Context, userID int64) ([]NoteSummary, err
 // explicit access row their role is reported as "admin".
 func (s *Store) NoteForUser(ctx context.Context, noteID string, u User) (NoteMeta, error) {
 	var m NoteMeta
+	var e lastEditor
 	err := s.pool.QueryRow(ctx, `
 		SELECT n.id::text, n.title,
 		       CASE WHEN n.owner_id = $2 THEN 'owner' ELSE COALESCE(a.role, 'admin') END,
-		       n.owner_id, `+displayName("o")+`, n.updated_at
+		       n.owner_id, `+displayName("o")+`,
+		       EXISTS(SELECT 1 FROM note_access x WHERE x.note_id = n.id),
+		       n.created_at, n.updated_at, `+lastEditorCols+`
 		FROM notes n
 		JOIN users o ON o.id = n.owner_id
 		LEFT JOIN note_access a ON a.note_id = n.id AND a.user_id = $2
+		LEFT JOIN users e ON e.id = n.updated_by
 		WHERE n.id = $1 AND (n.owner_id = $2 OR a.user_id IS NOT NULL OR $3)`, noteID, u.ID, u.Can(rbac.AccessAllNotes)).
-		Scan(&m.ID, &m.Title, &m.Role, &m.OwnerID, &m.OwnerName, &m.UpdatedAt)
+		Scan(append([]any{&m.ID, &m.Title, &m.Role, &m.OwnerID, &m.OwnerName, &m.Shared, &m.CreatedAt, &m.UpdatedAt}, e.dest()...)...)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return NoteMeta{}, ErrNotFound
 	}
+	m.UpdatedBy = e.person()
 	return m, err
 }
 

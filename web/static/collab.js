@@ -17,10 +17,13 @@ const NO_RETRY = new Set([4003, 4009]);
 const PREVIEW_CHARS = 200; // the server keeps only this much text, for note lists
 
 export class NoteSession {
-  constructor(noteId, { canEdit = true, onStatus, onPresence, onSynced, onFatal, onAccess }) {
+  // onEdited(user) reports each live edit: user is null for your own
+  // edits here, else the {id, name, username} who made the remote one.
+  constructor(noteId, { canEdit = true, onStatus, onPresence, onSynced, onFatal, onAccess, onEdited }) {
     this.noteId = noteId;
     this.canEdit = canEdit;
-    this.cb = { onStatus, onPresence, onSynced, onFatal, onAccess };
+    this.cb = { onStatus, onPresence, onSynced, onFatal, onAccess, onEdited };
+    this.remoteEditor = null; // who the server says made the remote updates now arriving
     this.doc = new Y.Doc();
     this.title = this.doc.getText("title");
     this.body = this.doc.getText("body");
@@ -40,6 +43,7 @@ export class NoteSession {
       if (!this.canEdit) return log.warn("local change while view-only; not sent", { note: this.noteId });
       this.queue.push(update);
       this.dirtySinceSnapshot = true;
+      this.cb.onEdited?.(null);
       this.scheduleFlush();
       this.status();
     });
@@ -87,6 +91,8 @@ export class NoteSession {
     if (type === MSG_SNAPSHOT || type === MSG_UPDATE) {
       Y.applyUpdate(this.doc, payload, REMOTE);
       if (this.serverDoc) Y.applyUpdate(this.serverDoc, payload, REMOTE);
+      // Live edits only: the backlog sent while (re)connecting is history.
+      if (type === MSG_UPDATE && this.synced) this.cb.onEdited?.(this.remoteEditor);
     } else if (type === MSG_ACK) {
       this.inflight = Math.max(0, this.inflight - 1);
       if (this.inflight === 0) this.scheduleSnapshot();
@@ -113,6 +119,8 @@ export class NoteSession {
         this.cb.onSynced?.();
       }
       this.status();
+    } else if (msg.type === "edited") {
+      this.remoteEditor = msg.user;
     } else if (msg.type === "presence") {
       this.cb.onPresence?.(msg.users);
     } else if (msg.type === "access") {
