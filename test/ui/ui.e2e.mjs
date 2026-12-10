@@ -103,6 +103,35 @@ console.log("✓ register → can't sign in until activated → activate from em
 }
 console.log("✓ username availability: hint, taken (any case) with suggestions, pick one, invalid format");
 
+// ---- theme switch: System → Light → Dark → System, remembered ----
+{
+  const t = await newUser("theme");
+  const page = t.page;
+  const theme = () => page.evaluate(() => document.documentElement.dataset.theme || "system");
+  const bg = () => page.evaluate(() => getComputedStyle(document.body).backgroundColor);
+  await page.emulateMedia({ colorScheme: "light" });
+  await page.goto(`${BASE}/#/login`);
+  const toggle = page.getByRole("button", { name: /^Theme: / });
+  assert.equal(await toggle.getAttribute("aria-label"), "Theme: System. Switch to Light");
+  assert.equal(await bg(), "rgb(251, 248, 243)", "system light by default");
+  await page.emulateMedia({ colorScheme: "dark" });
+  assert.equal(await bg(), "rgb(29, 26, 23)", "System follows the OS into dark");
+  await toggle.click();
+  assert.equal(await theme(), "light");
+  assert.equal(await bg(), "rgb(251, 248, 243)", "Light wins over a dark OS");
+  await toggle.click();
+  assert.equal(await theme(), "dark");
+  await page.emulateMedia({ colorScheme: "light" });
+  await page.reload();
+  assert.equal(await theme(), "dark", "remembered across reloads, applied before the app loads");
+  assert.equal(await bg(), "rgb(29, 26, 23)", "Dark wins over a light OS");
+  await page.getByRole("button", { name: /^Theme: / }).click();
+  assert.equal(await theme(), "system");
+  assert.equal(await page.evaluate(() => localStorage.getItem("theme")), null, "System clears the saved choice");
+  await t.ctx.close();
+}
+console.log("✓ theme switch: System follows the OS, Light/Dark override it and are remembered");
+
 // ---- create and write a note ----
 await ada.page.getByRole("button", { name: "New note" }).click();
 await ada.page.getByLabel("Title", { exact: true }).fill("Engine plans");

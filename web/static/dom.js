@@ -1,5 +1,6 @@
 // Small DOM helpers shared by the views.
 import { addPasswordReveal } from "/password-reveal.js";
+import { themeButton } from "/views/theme-switch.js";
 
 // render clones a <template> and collects its [data-ref] elements.
 export function render(tplId) {
@@ -7,6 +8,7 @@ export function render(tplId) {
   const refs = { root: node };
   node.querySelectorAll("[data-ref]").forEach((e) => (refs[e.dataset.ref] = e));
   node.querySelectorAll('input[type="password"]').forEach(addPasswordReveal);
+  node.querySelectorAll("[data-ref=themeSlot]").forEach((slot) => slot.replaceWith(themeButton()));
   return refs;
 }
 

@@ -6,6 +6,7 @@
   <title>Notes</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23111'/%3E%3Cpath d='M10 9h12M10 16h12M10 23h7' stroke='%23fff' stroke-width='2.5' stroke-linecap='round'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="/styles.css">
+  <script src="/theme-boot.js"></script>
   <script type="module" src="/app.js"></script>
 </head>
 <body>
@@ -14,7 +15,7 @@
   <template id="tpl-auth">
     <main class="auth">
       <div class="auth-card">
-        <div class="brand"><span class="logo"></span>Notes</div>
+        <div class="auth-top"><div class="brand"><span class="logo"></span>Notes</div><span data-ref="themeSlot"></span></div>
         <h1 data-ref="heading">Welcome back</h1>
         <p class="muted" data-ref="sub">Sign in to your notes.</p>
         <form data-ref="form" novalidate>
@@ -57,6 +58,7 @@
         <div class="sidebar-foot">
           <span class="avatar" data-ref="meAvatar"></span>
           <span class="me" data-ref="meName"></span>
+          <span data-ref="themeSlot"></span>
           <button class="btn ghost small" data-ref="logout">Sign out</button>
         </div>
       </aside>

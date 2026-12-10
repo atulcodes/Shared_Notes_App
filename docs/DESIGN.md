@@ -7,7 +7,7 @@
 | | |
 |---|---|
 | Status | v1 implemented |
-| Last updated | 2026-12-10 (live username availability on registration) |
+| Last updated | 2026-12-10 (theme switch: System, Light, Dark) |
 | Repo | https://github.com/atulcodes/Shared_Notes_App |
 
 ---
@@ -22,7 +22,7 @@
 | R4 | People with edit access can modify the note | Owner and editors edit the same live document; viewers watch it update live but can't change it, enforced by the server (§5.2) |
 | R5 | Up to 10 users editing one note simultaneously | Real-time sync over WebSocket with a CRDT (Yjs), so concurrent edits merge without conflicts. Hard cap of 10 distinct users per note (configurable) (§5) |
 | R6 | Withstand 1K DAU | One small instance handles ~1,000 writes/s at p99 112 ms (load test, §8), far above 1K DAU |
-| R7 | Crisp, uncluttered UI | Two-pane layout (note list + editor), no toolbars or formatting chrome, mobile-friendly. Warm "paper and ink" palette with a terracotta accent, in light and dark (follows the OS), all text at WCAG AA contrast |
+| R7 | Crisp, uncluttered UI | Two-pane layout (note list + editor), no toolbars or formatting chrome, mobile-friendly. Warm "paper and ink" palette with a terracotta accent, in light and dark (follows the OS, or the user's choice from the theme button), all text at WCAG AA contrast |
 | R8 | Monolith, containerised, deployable to AWS | One Go binary serves the API, the WebSocket and the embedded web UI; a 13 MB distroless image; ECS Fargate + RDS (§9) |
 | R9 | An admin with every permission | `admin` user type: open, edit, share or delete any note, manage users; an admin panel in the UI (§6.1) |
 | R10 | Room for role-based features (e.g. premium) | Every user has a `user_type` (`admin`/`std`/`premium`), and code checks **permissions** granted per type (§6.1) |
@@ -107,7 +107,14 @@ flowchart LR
     the server's request ID
   * `dom.js`: rendering helpers. `render()` also gives every password
     input a Show/Hide toggle (`password-reveal.js`), so new password
-    fields get it without extra code
+    fields get it without extra code. It also replaces every
+    `[data-ref=themeSlot]` with the theme button
+    (`views/theme-switch.js`)
+  * **Theme:** `theme-boot.js` (a classic script in `<head>`) applies the
+    saved choice before the first paint; `theme.js` stores it in
+    `localStorage` (`theme` = `light` or `dark`; absent = follow the OS)
+    and keeps other tabs in step. Colours are `light-dark()` pairs in
+    `styles.css`, driven by `color-scheme`, which `[data-theme]` pins
   * `state.js`: client state and `can(...)`
   * `router.js`: navigation
   * `live.js`: owns the open note session
@@ -778,6 +785,8 @@ production they are JSON lines on stdout, collected by CloudWatch Logs.
 | 2026-12-10 | Admin access to private notes is logged, not blocked | "Admin has all permissions" was the requirement; the audit log gives accountability |
 | 2026-12-10 | Live username availability checked by the server, not by rules copied into the browser | One source of truth for the format and messages; the form just debounces and displays. Suggestions are checked in the same query, so every one offered is free |
 | 2026-12-10 | Availability check allowed despite revealing that a username exists | Usernames are already public: sharing is by username and registering a taken one says so. The separate rate limit keeps it from being a fast enumeration tool |
+| 2026-12-10 | Theme choice (System, Light, Dark) stored in the browser, not in the database | It is a per-device display preference, needed before sign-in and before the first paint (no flash). The server stores nothing it doesn't need (normalised-schema rule) |
+| 2026-12-10 | Colours as CSS `light-dark()` pairs driven by `color-scheme` | Each colour is written once for both themes, and form controls and scrollbars follow the same choice. A theme override is one `color-scheme` line rather than a duplicated palette |
 | 2026-12-10 | Two environments: local (docker compose) and production (AWS Mumbai); no staging | The user's request. Local already mirrors production's stack (Postgres, SMTP via Mailpit); a staging copy would double the AWS bill for a small app |
 | 2026-12-10 | Production deploys by a manual button (`workflow_dispatch`), not on every push to `main`; no approval step | The user wants to choose when production changes, with one click. A required-reviewer gate can be added to the `production` environment later without code changes |
 | 2026-12-10 | The deploy job runs in a GitHub Environment, and the IAM role trusts only `environment:production` | Only workflows targeting that environment (restricted to `main` and `v*` tags) can assume the AWS role; a PR or other branch can't |
@@ -787,6 +796,11 @@ production they are JSON lines on stdout, collected by CloudWatch Logs.
 
 ## 13. Changelog
 
+* **2026-12-10.** Dark mode you can choose: a theme button (on the sign-in
+  screens and in the sidebar footer) cycles System → Light → Dark. The
+  choice is remembered per browser, applied before the first paint and
+  synced across tabs. The palette moved to `light-dark()` pairs; colours
+  are unchanged. No server or schema change.
 * **2026-12-10.** Live username availability: the registration form says,
   as you type, whether a username is free, explains format problems in
   plain words, and offers up to three free alternatives (one click to use).
