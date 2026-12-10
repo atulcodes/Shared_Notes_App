@@ -26,6 +26,21 @@ How to update it:
   also update `docs/DEPLOY_AWS.md`.
 - Don't finish a task that touched these areas without having done this.
 
+## Commits
+
+- Make small, meaningful commits: one logical change each, and each one
+  should build (`go build ./... && go vet ./...`).
+- Use Conventional Commits:
+  * `feat(scope):`, `fix(scope):`, `refactor:`, `test:`, `docs:`,
+    `build:`, `ci:`, `chore:`
+  * Write a short imperative subject.
+  * Add a body explaining *why* when it isn't obvious.
+- Include the matching `docs/DESIGN.md` update in the same commit as the
+  change it describes.
+- Push over SSH (`origin` = `git@github.com:atulcodes/Shared_Notes_App.git`).
+  The GitHub repo uses **SHA-256** object format, so any fresh clone or
+  re-init must use it too (`git init --object-format=sha256`).
+
 ## Conventions
 
 - Go: stdlib first. Run `gofmt`, `go vet ./...` and `go test -race ./...`
