@@ -8,6 +8,7 @@ set -eu
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 docker run --rm --add-host=host.docker.internal:host-gateway \
   -e BASE_URL="${BASE_URL:-http://host.docker.internal:8080}" \
+  -e MAILPIT_URL="${MAILPIT_URL:-http://host.docker.internal:8025}" \
   -v "$ROOT/web/static/collab.js:/collab.js:ro" \
   -v "$ROOT/web/static/vendor:/vendor:ro" \
   -v "$ROOT/test/e2e/collab.e2e.mjs:/test.mjs:ro" \

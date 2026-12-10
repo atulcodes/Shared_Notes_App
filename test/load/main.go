@@ -34,7 +34,7 @@ func main() {
 
 	run := time.Now().UnixNano()
 	register := func(i int) string {
-		body, _ := json.Marshal(map[string]string{"email": fmt.Sprintf("load%d-%d@example.com", i, run), "name": fmt.Sprintf("Load %d", i), "password": "password123"})
+		body, _ := json.Marshal(map[string]string{"username": fmt.Sprintf("load%d_%d", i, run%1e9), "email": fmt.Sprintf("load%d-%d@example.com", i, run), "name": fmt.Sprintf("Load %d", i), "password": "password123"})
 		res, err := http.Post(*base+"/api/auth/register", "application/json", bytes.NewReader(body))
 		if err != nil || res.StatusCode != 201 {
 			log.Fatalf("register: %v %v", err, res.Status)
@@ -66,7 +66,7 @@ func main() {
 		for e := 1; e < *editors; e++ {
 			i := n**editors + e
 			c := register(i)
-			post(owner, "/api/notes/"+id+"/collaborators", map[string]string{"email": fmt.Sprintf("load%d-%d@example.com", i, run)})
+			post(owner, "/api/notes/"+id+"/collaborators", map[string]string{"username": fmt.Sprintf("load%d_%d", i, run%1e9)})
 			all = append(all, editor{c, id})
 		}
 	}

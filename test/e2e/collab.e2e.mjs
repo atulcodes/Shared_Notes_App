@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 
 const BASE = process.env.BASE_URL || "http://localhost:8080";
+const MAILPIT = process.env.MAILPIT_URL || "http://localhost:8025";
 const host = new URL(BASE).host;
 
 // Minimal browser globals that collab.js needs.
@@ -30,7 +31,9 @@ async function call(method, path, cookie, body) {
 }
 
 async function register(i) {
-  const r = await call("POST", "/api/auth/register", null, { email: `u${i}-${run}@example.com`, name: `User ${i}`, password: "password123" });
+  const r = await call("POST", "/api/auth/register", null, {
+    username: `u${i}_${run}`, email: `u${i}-${run}@example.com`, name: `User ${i}`, password: "password123",
+  });
   assert.equal(r.status, 201, JSON.stringify(r.body));
   return { ...r.body, cookie: r.cookie };
 }
@@ -57,16 +60,27 @@ async function until(pred, what, ms = 15000) {
 const users = [];
 for (let i = 0; i < 12; i++) users.push(await register(i)); // sequential: auth endpoints are rate limited per IP
 const [owner] = users;
-assert.equal((await call("POST", "/api/auth/login", null, { email: owner.email, password: "nope-nope" })).status, 401);
-assert.equal((await call("POST", "/api/auth/register", null, { email: owner.email, name: "x", password: "password123" })).status, 409);
+assert.equal(owner.username, `u0_${run}`);
+assert.equal((await call("POST", "/api/auth/login", null, { username: owner.username, password: "nope-nope" })).status, 401);
+assert.equal((await call("POST", "/api/auth/login", null, { username: owner.email, password: "password123" })).status, 401, "email is not a login");
+assert.equal((await call("POST", "/api/auth/login", null, { username: owner.username.toUpperCase(), password: "password123" })).status, 200, "usernames are case-insensitive");
+const dupUser = await call("POST", "/api/auth/register", null, { username: owner.username, email: `other-${run}@example.com`, password: "password123" });
+assert.equal(dupUser.status, 409);
+assert.match(dupUser.body.error, /username/);
+const dupEmail = await call("POST", "/api/auth/register", null, { username: `other_${run}`, email: owner.email, password: "password123" });
+assert.equal(dupEmail.status, 409);
+assert.match(dupEmail.body.error, /email/);
+assert.equal((await call("POST", "/api/auth/register", null, { username: "x", email: `x-${run}@example.com`, password: "password123" })).status, 400, "username format");
 
 const { body: { id: noteId } } = await call("POST", "/api/notes", owner.cookie, {});
 const outsider = users[11];
 assert.equal((await call("GET", `/api/notes/${noteId}`, outsider.cookie)).status, 404, "unshared user must not see note");
 for (const u of users.slice(1, 11)) {
-  assert.equal((await call("POST", `/api/notes/${noteId}/collaborators`, owner.cookie, { email: u.email })).status, 201);
+  assert.equal((await call("POST", `/api/notes/${noteId}/collaborators`, owner.cookie, { username: u.username })).status, 201);
 }
-assert.equal((await call("POST", `/api/notes/${noteId}/collaborators`, users[1].cookie, { email: outsider.email })).status, 403, "editors cannot share");
+assert.equal((await call("POST", `/api/notes/${noteId}/collaborators`, users[1].cookie, { username: outsider.username })).status, 403, "editors cannot share");
+const people = (await call("GET", `/api/notes/${noteId}/collaborators`, users[1].cookie)).body;
+assert.ok(people.every((p) => p.username && !("email" in p)), "collaborators never see each other's email");
 console.log("✓ register/login/share/authorization");
 
 // ---- 10 concurrent editors ----
@@ -134,8 +148,8 @@ console.log("✓ state persisted, title/preview projected to note list");
 // ---- admin ----
 // The server must run with ADMIN_EMAILS=admin-e2e@example.com (see run.sh).
 const ADMIN_EMAIL = "admin-e2e@example.com";
-let adm = await call("POST", "/api/auth/register", null, { email: ADMIN_EMAIL, name: "Admin", password: "password123" });
-if (adm.status === 409) adm = await call("POST", "/api/auth/login", null, { email: ADMIN_EMAIL, password: "password123" });
+let adm = await call("POST", "/api/auth/register", null, { username: "admin-e2e", email: ADMIN_EMAIL, name: "Admin", password: "password123" });
+if (adm.status === 409) adm = await call("POST", "/api/auth/login", null, { username: "admin-e2e", password: "password123" });
 assert.equal(adm.body.userType, "admin", "ADMIN_EMAILS user must be an admin");
 assert.deepEqual([...adm.body.permissions].sort(), ["notes:all", "users:manage"]);
 assert.equal(users[0].userType, "std", "new users default to std");
@@ -158,7 +172,7 @@ await until(() => check.ev.synced, "editor resync");
 assert.ok(check.s.body.toString().startsWith("[admin] "), "admin edit visible to editors");
 check.s.close();
 
-assert.equal((await call("POST", `/api/notes/${noteId}/collaborators`, admin.cookie, { email: outsider.email })).status, 201, "admin can share any note");
+assert.equal((await call("POST", `/api/notes/${noteId}/collaborators`, admin.cookie, { username: outsider.username })).status, 201, "admin can share any note");
 assert.equal((await call("GET", `/api/notes/${noteId}`, outsider.cookie)).status, 200);
 const allNotes = (await call("GET", "/api/admin/notes?q=Team%20plan", admin.cookie)).body;
 assert.ok(allNotes.some((n) => n.id === noteId), "admin note search");
@@ -180,6 +194,43 @@ assert.equal((await call("DELETE", `/api/admin/users/${users[4].id}`, admin.cook
 assert.equal((await call("GET", "/api/me", users[4].cookie)).status, 401, "deleted user's session is gone");
 assert.equal((await call("GET", `/api/notes/${otherNote}`, admin.cookie)).status, 404, "deleted user's notes are gone");
 console.log("✓ admin: open/edit/share any note, list, promote/demote, guards, delete user");
+
+// ---- forgot / reset password ----
+async function resetLinkFor(email) {
+  for (let i = 0; i < 50; i++) {
+    const res = await fetch(`${MAILPIT}/api/v1/search?query=${encodeURIComponent(`to:"${email}"`)}`);
+    const { messages = [] } = await res.json();
+    if (messages.length) {
+      const msg = await (await fetch(`${MAILPIT}/api/v1/message/${messages[0].ID}`)).json();
+      return { text: msg.Text, count: messages.length };
+    }
+    await sleep(100);
+  }
+  throw new Error(`no email for ${email}`);
+}
+const forgetful = users[6];
+const forgotRes = await call("POST", "/api/auth/forgot", null, { email: forgetful.email });
+assert.equal(forgotRes.status, 202);
+const unknownRes = await call("POST", "/api/auth/forgot", null, { email: `nobody-${run}@example.com` });
+assert.deepEqual([unknownRes.status, unknownRes.body], [forgotRes.status, forgotRes.body], "same answer for unknown emails");
+const mailMsg = await resetLinkFor(forgetful.email);
+assert.match(mailMsg.text, new RegExp(`Your username is: ${forgetful.username}`), "email reminds the username");
+const token = decodeURIComponent(mailMsg.text.match(/#\/reset\?token=(\S+)/)[1]);
+await call("POST", "/api/auth/forgot", null, { email: forgetful.email }); // within cooldown: no second email
+await sleep(300);
+assert.equal((await resetLinkFor(forgetful.email)).count, 1, "cooldown prevents email bombing");
+
+assert.equal((await call("POST", "/api/auth/reset", null, { token: "bogus", password: "new-password-1" })).status, 400);
+assert.equal((await call("POST", "/api/auth/reset", null, { token, password: "short" })).status, 400, "weak password rejected");
+const reset = await call("POST", "/api/auth/reset", null, { token, password: "new-password-1" });
+assert.equal(reset.status, 200);
+assert.equal(reset.body.username, forgetful.username, "signed in after reset");
+assert.equal((await call("GET", "/api/me", forgetful.cookie)).status, 401, "old sessions revoked");
+assert.equal((await call("GET", "/api/me", reset.cookie)).status, 200);
+assert.equal((await call("POST", "/api/auth/reset", null, { token, password: "another-pass-2" })).status, 400, "link is single-use");
+assert.equal((await call("POST", "/api/auth/login", null, { username: forgetful.username, password: "password123" })).status, 401);
+assert.equal((await call("POST", "/api/auth/login", null, { username: forgetful.username, password: "new-password-1" })).status, 200);
+console.log("✓ forgot/reset password via email (Mailpit), single-use, sessions revoked");
 
 // ---- delete ----
 assert.equal((await call("DELETE", `/api/notes/${noteId}`, users[2].cookie)).status, 403, "editor cannot delete");
