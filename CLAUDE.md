@@ -15,6 +15,7 @@ it describes, update it **in the same change**. That includes:
 * configuration or environment variables
 * limits
 * capacity numbers
+* logging (levels, fields, what must never be logged)
 * deployment or CI/CD
 
 How to update it:
@@ -22,9 +23,14 @@ How to update it:
 - Add a dated entry to **§13 Changelog**, and to **§12 Decision log** for any
   non-obvious choice (with the reason).
 - Bump "Last updated" in the header table.
-- If the AWS setup changes (new env var, port, resource or IAM permission),
-  also update `docs/DEPLOY_AWS.md`.
+- If the AWS setup changes (new env var, port, resource, IAM permission,
+  email type sent through SES, log query or alarm, or something an
+  existing deployment must do when upgrading), also update
+  `docs/DEPLOY_AWS.md` in the same change.
 - Don't finish a task that touched these areas without having done this.
+  Before finishing, check both documents against the change: new env vars
+  appear in DESIGN.md §9 **and** in the DEPLOY_AWS.md task definition; new
+  endpoints in DESIGN.md §7; schema changes in DESIGN.md §4.
 
 ## Standing rule: always write code following SOLID principles
 
@@ -76,6 +82,34 @@ that breaks these principles, improve it if it's in scope, or note it.
   The GitHub repo uses **SHA-256** object format, so any fresh clone or
   re-init must use it too (`git init --object-format=sha256`).
 
+## Standing rule: logging
+
+Every change must log at the right level, through the injected
+`*slog.Logger` (see `internal/logging` and DESIGN.md §9.1):
+
+- **Log with the context** (`InfoContext(ctx, …)`) so lines carry
+  `request_id` and `user_id`. Services take a `Log *slog.Logger` field
+  (nil discards via `logging.Or`); `main.go` injects it.
+- **Levels:** `debug` for diagnostic detail and expected rejections;
+  `info` for notable normal events (sign-ups, sign-ins, shares, emails
+  sent, connections); `warn` for degraded but recovered; `error` for
+  failures that need attention (5xx, DB or mail failures).
+- Constant messages, data in attributes (`"note", id`). Identify users by
+  `user_id`.
+- **Never log** passwords, raw tokens, session cookies, email addresses or
+  note contents.
+- Front end: use `log.js` (`log.debug/info/warn/error`), not bare
+  `console.*`.
+
+## Standing rule: normalised schema
+
+Store each fact once, and only what something reads. Derive instead of
+duplicating (for example a note's owner comes from `notes.owner_id`, and
+the display name falls back to the username). Keep derived columns only
+when the server can't compute them (they are listed in DESIGN.md §4), drop
+indexes and columns nothing uses, and record each new schema choice in
+DESIGN.md §4 and §12.
+
 ## Conventions
 
 - Go: stdlib first. Run `gofmt`, `go vet ./...` and `go test -race ./...`
@@ -95,8 +129,13 @@ that breaks these principles, improve it if it's in scope, or note it.
 - Email goes through `mail.Sender`. Locally, docker-compose runs Mailpit
   (inbox at http://localhost:8025). Never log or store raw reset or session
   tokens: store only their SHA-256.
-- Users sign in with a username. Email is private: show it only to the
-  user themselves and to admins.
+- Users register with a username **and** an email and must activate the
+  account from the emailed link before signing in. They sign in with the
+  username. Email is private: show it only to the user themselves and to
+  admins. Password reset goes only to the activated (verified) email.
+- Sharing is by username only, as `viewer` (can view) or `editor` (can
+  view and edit). Gate editing on `notes.CanEdit` / `meta.canEdit`, and
+  enforce it on the server (the hub refuses viewers' updates).
 - End-to-end check after collaboration, permission or account changes:
   `./test/e2e/run.sh`, against
   `AUTH_RATE_PER_MIN=1000 ADMIN_EMAILS=admin-e2e@example.com docker compose up -d --build`.
