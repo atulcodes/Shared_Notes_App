@@ -19,6 +19,7 @@ type Config struct {
 	SessionTTL        time.Duration
 	MaxEditorsPerNote int
 	AuthRatePerMin    int      // login/register attempts per minute per IP
+	AdminEmails       []string // users with these emails are made admins (lower-case)
 	AllowedOrigins    []string // extra origins allowed for WebSocket connections
 }
 
@@ -35,6 +36,11 @@ func Load() (Config, error) {
 	}
 	if o := strings.TrimSpace(os.Getenv("ALLOWED_ORIGINS")); o != "" {
 		c.AllowedOrigins = strings.Split(o, ",")
+	}
+	for _, e := range strings.Split(os.Getenv("ADMIN_EMAILS"), ",") {
+		if e = strings.ToLower(strings.TrimSpace(e)); e != "" {
+			c.AdminEmails = append(c.AdminEmails, e)
+		}
 	}
 	if c.MaxEditorsPerNote < 1 {
 		return c, fmt.Errorf("MAX_EDITORS_PER_NOTE must be >= 1")

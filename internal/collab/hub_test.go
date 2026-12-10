@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"sort"
 	"sync"
 	"testing"
 
@@ -270,5 +271,22 @@ func TestConcurrentEditorsSeeIdenticalOrder(t *testing.T) {
 				t.Fatalf("client %d frame %d has seq %d: out of order", i, j, f[1])
 			}
 		}
+	}
+}
+
+func TestNotesWithUser(t *testing.T) {
+	ctx := context.Background()
+	m := newTestManager(&fakeStore{}, 10)
+	m.Join(ctx, "a", NewClient(user(1)))
+	m.Join(ctx, "b", NewClient(user(1)))
+	m.Join(ctx, "b", NewClient(user(2)))
+	m.Join(ctx, "c", NewClient(user(2)))
+	got := m.NotesWithUser(1)
+	sort.Strings(got)
+	if fmt.Sprint(got) != "[a b]" {
+		t.Fatalf("got %v", got)
+	}
+	if len(m.NotesWithUser(3)) != 0 {
+		t.Fatal("user 3 is not connected anywhere")
 	}
 }

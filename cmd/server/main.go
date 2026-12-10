@@ -43,6 +43,9 @@ func run(log *slog.Logger) error {
 	if err := st.Migrate(ctx); err != nil {
 		return err
 	}
+	if err := st.PromoteAdmins(ctx, cfg.AdminEmails); err != nil {
+		return err
+	}
 	lockLost, releaseLock, err := st.AcquireSingleton(ctx, func(m string) { log.Info(m) })
 	if err != nil {
 		return err
@@ -58,6 +61,7 @@ func run(log *slog.Logger) error {
 		AllowedOrigins: cfg.AllowedOrigins,
 		TrustProxy:     cfg.TrustProxy,
 		AuthRatePerMin: cfg.AuthRatePerMin,
+		AdminEmails:    cfg.AdminEmails,
 	}
 	httpSrv := &http.Server{
 		Addr:              cfg.Addr,

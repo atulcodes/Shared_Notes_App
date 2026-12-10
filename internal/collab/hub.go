@@ -293,6 +293,28 @@ func (m *Manager) Kick(noteID string, userID int64, reason string) {
 	}
 }
 
+// NotesWithUser lists the notes the user currently has a live connection to.
+func (m *Manager) NotesWithUser(userID int64) []string {
+	m.mu.Lock()
+	hubs := make([]*Hub, 0, len(m.hubs))
+	for _, h := range m.hubs {
+		hubs = append(hubs, h)
+	}
+	m.mu.Unlock()
+	var ids []string
+	for _, h := range hubs {
+		h.mu.Lock()
+		for cl := range h.clients {
+			if cl.User.ID == userID {
+				ids = append(ids, h.noteID)
+				break
+			}
+		}
+		h.mu.Unlock()
+	}
+	return ids
+}
+
 // ActiveHubs returns the number of notes currently open (for metrics/tests).
 func (m *Manager) ActiveHubs() int {
 	m.mu.Lock()

@@ -21,6 +21,7 @@ services:
       DATABASE_URL: postgres://notes:notes@db:5432/notes?sslmode=disable
       ADDR: ":8080"
       AUTH_RATE_PER_MIN: ${AUTH_RATE_PER_MIN:-10}
+      ADMIN_EMAILS: ${ADMIN_EMAILS:-}
     ports:
       - "8080:8080"
     depends_on:

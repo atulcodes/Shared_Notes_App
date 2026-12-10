@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/mail"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -20,6 +21,7 @@ import (
 
 	"github.com/atulcodes/Shared_Notes_App/internal/auth"
 	"github.com/atulcodes/Shared_Notes_App/internal/collab"
+	"github.com/atulcodes/Shared_Notes_App/internal/rbac"
 	"github.com/atulcodes/Shared_Notes_App/internal/store"
 )
 
@@ -32,6 +34,7 @@ type Server struct {
 	AllowedOrigins []string
 	TrustProxy     bool
 	AuthRatePerMin int
+	AdminEmails    []string
 
 	authLimiter *ipLimiter
 }
@@ -59,6 +62,11 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("DELETE /api/notes/{id}/collaborators/{userID}", s.requireUser(s.removeCollaborator))
 	mux.Handle("GET /api/notes/{id}/ws", s.requireUser(s.collabSocket))
 
+	mux.Handle("GET /api/admin/users", s.requirePermission(rbac.ManageUsers, s.adminListUsers))
+	mux.Handle("PATCH /api/admin/users/{userID}", s.requirePermission(rbac.ManageUsers, s.adminUpdateUser))
+	mux.Handle("DELETE /api/admin/users/{userID}", s.requirePermission(rbac.ManageUsers, s.adminDeleteUser))
+	mux.Handle("GET /api/admin/notes", s.requirePermission(rbac.ManageUsers, s.adminListNotes))
+
 	mux.Handle("/", staticHandler(s.Static))
 	return s.middleware(mux)
 }
@@ -77,7 +85,7 @@ func (s *Server) middleware(next http.Handler) http.Handler {
 		// CSRF: state-changing API calls must be JSON (cross-site forms can't
 		// send that without a CORS preflight, which we never grant) and the
 		// session cookie is SameSite=Lax.
-		if strings.HasPrefix(r.URL.Path, "/api/") && (r.Method == http.MethodPost || r.Method == http.MethodPut) &&
+		if strings.HasPrefix(r.URL.Path, "/api/") && (r.Method == http.MethodPost || r.Method == http.MethodPut || r.Method == http.MethodPatch) &&
 			!strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
 			writeErr(w, http.StatusUnsupportedMediaType, "content type must be application/json")
 			return
@@ -158,7 +166,11 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request) {
 		s.internal(w, "hash password", err)
 		return
 	}
-	u, err := s.Store.CreateUser(r.Context(), c.Email, c.Name, hash)
+	userType := rbac.Default
+	if slices.Contains(s.AdminEmails, c.Email) {
+		userType = rbac.Admin
+	}
+	u, err := s.Store.CreateUser(r.Context(), c.Email, c.Name, hash, userType)
 	if errors.Is(err, store.ErrEmailTaken) {
 		writeErr(w, http.StatusConflict, "an account with this email already exists")
 		return
@@ -171,7 +183,7 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request) {
 		s.internal(w, "start session", err)
 		return
 	}
-	writeJSON(w, http.StatusCreated, u)
+	writeJSON(w, http.StatusCreated, meBody(u))
 }
 
 func (s *Server) login(w http.ResponseWriter, r *http.Request) {
@@ -196,7 +208,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		s.internal(w, "start session", err)
 		return
 	}
-	writeJSON(w, http.StatusOK, u)
+	writeJSON(w, http.StatusOK, meBody(u))
 }
 
 func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
@@ -208,7 +220,7 @@ func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) me(w http.ResponseWriter, r *http.Request, u store.User) {
-	writeJSON(w, http.StatusOK, u)
+	writeJSON(w, http.StatusOK, meBody(u))
 }
 
 // ---------- handlers: notes ----------
@@ -223,7 +235,7 @@ func (s *Server) noteFor(w http.ResponseWriter, r *http.Request, u store.User) (
 		writeErr(w, http.StatusNotFound, "note not found")
 		return store.NoteMeta{}, false
 	}
-	m, err := s.Store.NoteForUser(r.Context(), id, u.ID)
+	m, err := s.Store.NoteForUser(r.Context(), id, u)
 	if errors.Is(err, store.ErrNotFound) {
 		writeErr(w, http.StatusNotFound, "note not found")
 		return m, false
@@ -264,10 +276,11 @@ func (s *Server) deleteNote(w http.ResponseWriter, r *http.Request, u store.User
 	if !ok {
 		return
 	}
-	if m.Role != "owner" {
+	if !canManage(m, u) {
 		writeErr(w, http.StatusForbidden, "only the owner can delete this note")
 		return
 	}
+	s.audit(u, "delete_note", "note", m.ID, "owner", m.OwnerID)
 	if err := s.Store.DeleteNote(r.Context(), m.ID); err != nil {
 		s.internal(w, "delete note", err)
 		return
@@ -294,7 +307,7 @@ func (s *Server) addCollaborator(w http.ResponseWriter, r *http.Request, u store
 	if !ok {
 		return
 	}
-	if m.Role != "owner" {
+	if !canManage(m, u) {
 		writeErr(w, http.StatusForbidden, "only the owner can share this note")
 		return
 	}
@@ -305,7 +318,7 @@ func (s *Server) addCollaborator(w http.ResponseWriter, r *http.Request, u store
 		return
 	}
 	email := strings.ToLower(strings.TrimSpace(body.Email))
-	if email == strings.ToLower(u.Email) {
+	if m.Role == "owner" && email == strings.ToLower(u.Email) {
 		writeErr(w, http.StatusBadRequest, "you already own this note")
 		return
 	}
@@ -318,6 +331,7 @@ func (s *Server) addCollaborator(w http.ResponseWriter, r *http.Request, u store
 	case err != nil:
 		s.internal(w, "add collaborator", err)
 	default:
+		s.audit(u, "share_note", "note", m.ID, "with", c.ID)
 		writeJSON(w, http.StatusCreated, c)
 	}
 }
@@ -333,7 +347,7 @@ func (s *Server) removeCollaborator(w http.ResponseWriter, r *http.Request, u st
 		writeErr(w, http.StatusBadRequest, "bad user id")
 		return
 	}
-	if m.Role != "owner" && target != u.ID {
+	if !canManage(m, u) && target != u.ID {
 		writeErr(w, http.StatusForbidden, "only the owner can remove people")
 		return
 	}
@@ -344,7 +358,10 @@ func (s *Server) removeCollaborator(w http.ResponseWriter, r *http.Request, u st
 		s.internal(w, "remove collaborator", err)
 		return
 	}
-	s.Collab.Kick(m.ID, target, "your access to this note was removed")
+	if target != u.ID {
+		s.audit(u, "unshare_note", "note", m.ID, "user", target)
+	}
+	s.kickUnlessAllAccess(r.Context(), m.ID, target, "your access to this note was removed")
 	w.WriteHeader(http.StatusNoContent)
 }
 
