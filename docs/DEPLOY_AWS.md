@@ -267,7 +267,7 @@ behind after a teardown.
    `main` → **Run workflow**. It first checks that CI passed for that
    commit, so wait for the **ci** run on `main` to be green.
 6. When it's green, open the image in ECR. 📋 Copy its **image tag** (the
-   40-character commit ID). This is `<IMAGE_TAG>` in Part 9b, where the
+   64-character commit ID, since this repo uses SHA-256). This is `<IMAGE_TAG>` in Part 9b, where the
    task definition starts from it.
    The ECS steps are skipped until Part 10b.
 
@@ -519,7 +519,7 @@ Click **Create**.
    | `yourdomain.in` | your domain, in `MAIL_FROM` | 1 |
 
    * `<ECR_URI>:<IMAGE_TAG>` ends up like
-     `123456789012.dkr.ecr.ap-south-1.amazonaws.com/shared-notes:3f9c2e1…` (the full 40-character ID).
+     `123456789012.dkr.ecr.ap-south-1.amazonaws.com/shared-notes:3f9c2e1…` (the full 64-character ID).
      Later deploys create new revisions of this task definition with the
      new image, keeping everything else.
    * Each secret line keeps its ending:
