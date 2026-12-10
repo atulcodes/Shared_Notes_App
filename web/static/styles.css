@@ -57,6 +57,15 @@ label input, .search, .share-form input {
   border: 1px solid var(--line); border-radius: 8px; padding: 9px 12px; background: var(--panel); outline: none;
 }
 label input:focus, .search:focus, .share-form input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.pw-field { position: relative; display: grid; }
+.pw-field input { padding-right: 64px; }
+.pw-toggle {
+  position: absolute; top: 50%; right: 6px; transform: translateY(-50%);
+  border: 0; border-radius: 6px; padding: 4px 8px; background: transparent;
+  font: inherit; font-size: 12px; font-weight: 600; color: var(--muted); cursor: pointer;
+}
+.pw-toggle:hover { color: var(--text); background: var(--hover); }
+.pw-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; color: var(--text); }
 .btn:focus-visible, .tab:focus-visible, .note-item:focus-visible, .type-select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 .brand { display: flex; align-items: center; gap: 8px; font-weight: 600; letter-spacing: -.01em; }

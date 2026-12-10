@@ -1,10 +1,12 @@
 // Small DOM helpers shared by the views.
+import { addPasswordReveal } from "/password-reveal.js";
 
 // render clones a <template> and collects its [data-ref] elements.
 export function render(tplId) {
   const node = document.getElementById(tplId).content.firstElementChild.cloneNode(true);
   const refs = { root: node };
   node.querySelectorAll("[data-ref]").forEach((e) => (refs[e.dataset.ref] = e));
+  node.querySelectorAll('input[type="password"]').forEach(addPasswordReveal);
   return refs;
 }
 

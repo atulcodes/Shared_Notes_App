@@ -26,7 +26,10 @@ async function register(u, name) {
   await u.page.getByLabel("Username", { exact: true }).fill(u.username);
   await u.page.getByLabel("Display name (optional)").fill(name);
   await u.page.getByLabel("Email", { exact: true }).fill(u.email);
-  await u.page.getByLabel("Password", { exact: true }).fill(u.password);
+  const pw = u.page.getByLabel("Password", { exact: true });
+  await pw.fill(u.password);
+  await u.page.getByRole("button", { name: "Show password" }).click();
+  assert.equal(await pw.getAttribute("type"), "text", "Show reveals the password");
   await u.page.getByRole("button", { name: "Create account" }).click();
   await u.page.locator(".sidebar").waitFor();
   assert.equal(await u.page.locator(".me").textContent(), name, "display name from the form is saved");
@@ -49,7 +52,7 @@ const bob = await newUser("bob");
 // ---- register both, sign-in validation ----
 await register(ada, "Ada Lovelace");
 await register(bob, "Bob Babbage");
-console.log("✓ register through the form (display name kept)");
+console.log("✓ register through the form (display name kept, password Show toggle)");
 
 // ---- create and write a note ----
 await ada.page.getByRole("button", { name: "New note" }).click();

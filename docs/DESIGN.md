@@ -93,7 +93,9 @@ flowchart LR
 * **Front end modules** (`web/static`):
   * `app.js`: the entry point and router
   * `api.js`: every endpoint call
-  * `dom.js`: rendering helpers
+  * `dom.js`: rendering helpers. `render()` also gives every password
+    input a Show/Hide toggle (`password-reveal.js`), so new password
+    fields get it without extra code
   * `state.js`: client state and `can(...)`
   * `router.js`: navigation
   * `live.js`: owns the open note session
@@ -599,9 +601,14 @@ App → DB on 5432 only. RDS is not publicly accessible.
 | 2026-12-10 | Changing email requires the current password | A stolen session alone shouldn't be able to redirect account recovery |
 | 2026-12-10 | Existing accounts aren't grandfathered as verified | Their emails were never proven and could have been squatted. Verifying is one click from the in-app prompt |
 | 2026-12-10 | Keep 60 ms client batching and one `INSERT` per update | Near-instant co-editing, with every acked edit durable. ~5–8 writes/s per typist is far below measured capacity at 1K DAU. Longer batching or server group commit (§8.1) are the levers if that changes |
+| 2026-12-10 | Password Show/Hide toggle added by `render()` for every `input[type=password]`, with the field re-masked on submit | One place covers all current and future password fields. Re-masking keeps browsers' save-password prompts working; the input is named by its label text alone so screen readers don't hear "Show password" in the field name |
 | 2026-12-10 | Admin access to private notes is logged, not blocked | "Admin has all permissions" was the requirement; the audit log gives accountability |
 
 ## 13. Changelog
+
+* **2026-12-10.** UI: Show/Hide toggle on every password field (sign in,
+  register, reset, change email), via `password-reveal.js` applied in
+  `render()`. The field is masked again on submit. The UI test covers it.
 
 * **2026-12-10.** Docs: database write path per edit, the rates it produces
   and the options to reduce them (§5.3, §8.1, §11, §12).
