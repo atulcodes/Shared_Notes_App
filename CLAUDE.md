@@ -26,6 +26,41 @@ How to update it:
   also update `docs/DEPLOY_AWS.md`.
 - Don't finish a task that touched these areas without having done this.
 
+## Standing rule: always write code following SOLID principles
+
+Apply SOLID to every change, in Go and in JS:
+
+- **Single responsibility.** Each package, file, type and function has one
+  reason to change.
+  * HTTP handlers stay thin: decode, validate, call a service, write the
+    response.
+  * Business rules live in services (for example `auth.PasswordResetter`),
+    and SQL lives in `internal/store`.
+  * Split a file once it mixes concerns (as `api/account.go` and
+    `api/admin.go` do).
+- **Open/closed.** Extend behaviour by adding code, not by editing what
+  works:
+  * new permissions go in the `rbac` grants table;
+  * new mail transports implement `mail.Sender`;
+  * new auth screens add an entry to `AUTH_MODES`.
+- **Liskov substitution.** Every implementation of an interface must honour
+  the same contract, including errors and edge cases (for example,
+  `LogSender` and `SMTPSender` both return nil only when the message was
+  handled). Fakes in tests behave like the real thing.
+- **Interface segregation.** Define small interfaces **where they are
+  consumed**, listing only the methods that consumer uses (for example
+  `auth.ResetStore` or `collab.Store`). Don't create one big
+  `Store`-shaped interface.
+- **Dependency inversion.** Depend on those interfaces and inject concrete
+  implementations from `cmd/server/main.go`. Don't construct dependencies
+  inside the code that uses them (no global clients or `time.Now()` in
+  logic; inject a clock where it matters). This keeps logic unit-testable
+  with fakes.
+
+Stay pragmatic: no interface for a single concrete type that tests never
+need to replace, and no layers that add nothing. When you touch older code
+that breaks these principles, improve it if it's in scope, or note it.
+
 ## Commits
 
 - Make small, meaningful commits: one logical change each, and each one
@@ -57,6 +92,11 @@ How to update it:
   `u.Can(...)`, `requirePermission(...)`, and `can(...)` in `app.js`), never
   on user-type names. Add new permissions to the grants table (DESIGN.md
   §6.1).
-- End-to-end check after collaboration or permission changes:
+- Email goes through `mail.Sender`. Locally, docker-compose runs Mailpit
+  (inbox at http://localhost:8025). Never log or store raw reset or session
+  tokens: store only their SHA-256.
+- Users sign in with a username. Email is private: show it only to the
+  user themselves and to admins.
+- End-to-end check after collaboration, permission or account changes:
   `./test/e2e/run.sh`, against
   `AUTH_RATE_PER_MIN=1000 ADMIN_EMAILS=admin-e2e@example.com docker compose up -d --build`.
