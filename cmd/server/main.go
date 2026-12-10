@@ -28,6 +28,10 @@ import (
 	"github.com/atulcodes/Shared_Notes_App/web"
 )
 
+// version is the build's git commit, set at build time with
+// -ldflags "-X main.version=…" (see Dockerfile); "dev" for local builds.
+var version = "dev"
+
 func main() {
 	cfg, err := config.Load()
 	if err != nil {
@@ -48,7 +52,7 @@ func fatal(log *slog.Logger, err error) {
 }
 
 func run(cfg config.Config, log *slog.Logger) error {
-	log.Info("starting",
+	log.Info("starting", "version", version,
 		"addr", cfg.Addr, "base_url", cfg.BaseURL, "log_level", cfg.LogLevel,
 		"smtp", cfg.SMTP.Host != "", "max_editors_per_note", cfg.MaxEditorsPerNote,
 		"admin_emails", len(cfg.AdminEmails), "trust_proxy", cfg.TrustProxy)
@@ -108,6 +112,7 @@ func newServer(cfg config.Config, st *store.Store, log *slog.Logger) *api.Server
 			AllowedOrigins: cfg.AllowedOrigins,
 			TrustProxy:     cfg.TrustProxy,
 			AuthRatePerMin: cfg.AuthRatePerMin,
+			Version:        version,
 		},
 	}
 }

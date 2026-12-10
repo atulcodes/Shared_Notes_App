@@ -13,11 +13,25 @@ conflict-free.
 * The Yjs CRDT in a no-build vanilla JS front end.
 * A distroless Docker image, deployed on AWS ECS Fargate + RDS.
 
+## Environments
+
+| | Local (development) | Production |
+|---|---|---|
+| Start / deploy | `docker compose up --build` | GitHub **Actions → Deploy to production → Run workflow** |
+| URL | http://localhost:8080 | `https://notes.<your domain>` (AWS Mumbai, `ap-south-1`) |
+| Email | Mailpit, http://localhost:8025 | Amazon SES |
+| Settings | `.env` (copy `.env.example`) | ECS task definition |
+
+The two never share data. Production setup, deploys and rollbacks are in
+[docs/DEPLOY_AWS.md](docs/DEPLOY_AWS.md) (Part 0 for the domain, Part 10c for
+the deploy button).
+
 ## Run locally
 
 ```sh
-ADMIN_EMAILS=you@example.com docker compose up --build
-# app:  http://localhost:8080  (register with you@example.com, open the activation link in Mailpit, sign in: you're admin)
+cp .env.example .env      # once; edit ADMIN_EMAILS and LOG_LEVEL as you like
+docker compose up --build
+# app:  http://localhost:8080  (register with the ADMIN_EMAILS address, open the activation link in Mailpit, sign in: you're admin)
 # mail: http://localhost:8025  (Mailpit inbox: activation, email-change and password reset emails land here)
 # logs: docker compose logs -f app        (LOG_LEVEL=debug docker compose up for more detail)
 ```
@@ -44,7 +58,7 @@ go run ./test/load -notes 20 -editors 10 -dur 30s      # load test (activates it
 * [docs/DESIGN.md](docs/DESIGN.md) covers the architecture, sync protocol,
   data model, security, capacity and decisions.
 * [docs/DEPLOY_AWS.md](docs/DEPLOY_AWS.md) is the step-by-step AWS console
-  setup, plus GitHub Actions CD.
+  setup for production, plus the one-button deploy.
 
 ## Layout
 

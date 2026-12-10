@@ -1,26 +1,60 @@
-# Builds the image, pushes it to Amazon ECR and redeploys the ECS service.
-# Does nothing until the repository variables from docs/DEPLOY_AWS.md are set.
+# Deploys to production when you press "Run workflow" (Actions → deploy).
+# Nothing deploys on push: CI tests every push, and you choose when to ship.
+#
+#   * "Use workflow from" picks the branch or tag to deploy (default main).
+#   * "commit" (optional) deploys an older commit instead, for a rollback.
+#
+# The commit must have passed CI. The image is tagged with the commit ID,
+# built only if ECR doesn't have it yet, and deployed as a new revision of
+# the service's task definition; the job then waits until /healthz reports
+# that version. Setup: docs/DEPLOY_AWS.md (Part 2 and Part 10).
 name: deploy
 
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
+    inputs:
+      commit:
+        description: "Commit to deploy (leave empty for the tip of the branch/tag above). Use an older one to roll back."
+        required: false
+        default: ""
 
 permissions:
   contents: read
+  actions: read   # check that CI passed for the commit
   id-token: write # GitHub OIDC -> AWS IAM role, no long-lived keys
 
 concurrency:
-  group: deploy
+  group: deploy-production
   cancel-in-progress: false
 
 jobs:
   deploy:
-    if: vars.AWS_ROLE_ARN != ''
     runs-on: ubuntu-latest
+    environment:
+      name: production
+      url: ${{ vars.APP_URL }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.commit || github.ref }}
+
+      - name: Resolve version
+        id: v
+        run: |
+          sha=$(git rev-parse HEAD)
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "Deploying $sha ($(git log -1 --format=%s))"
+
+      - name: Require green CI for this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ok=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml --commit "${{ steps.v.outputs.sha }}" \
+                 --status success --json databaseId --jq length)
+          if [ "$ok" = "0" ]; then
+            echo "::error::CI has not passed for ${{ steps.v.outputs.sha }}. Push it to main (or open a PR) and wait for CI to go green."
+            exit 1
+          fi
 
       - uses: aws-actions/configure-aws-credentials@v4
         with:
@@ -30,17 +64,61 @@ jobs:
       - id: ecr
         uses: aws-actions/amazon-ecr-login@v2
 
-      - name: Build and push image
+      - name: Build and push the image (skipped if this commit was built before)
+        id: image
         env:
           IMAGE: ${{ steps.ecr.outputs.registry }}/${{ vars.ECR_REPOSITORY }}
+          SHA: ${{ steps.v.outputs.sha }}
         run: |
-          docker build --platform linux/amd64 -t "$IMAGE:${GITHUB_SHA}" -t "$IMAGE:latest" .
-          docker push "$IMAGE:${GITHUB_SHA}"
-          docker push "$IMAGE:latest"
+          echo "uri=$IMAGE:$SHA" >> "$GITHUB_OUTPUT"
+          if aws ecr describe-images --repository-name "${{ vars.ECR_REPOSITORY }}" --image-ids imageTag="$SHA" >/dev/null 2>&1; then
+            echo "Image $SHA already in ECR; reusing it."
+            exit 0
+          fi
+          docker build --platform linux/amd64 --build-arg VERSION="$SHA" -t "$IMAGE:$SHA" .
+          docker push "$IMAGE:$SHA"
 
-      - name: Redeploy ECS service
+      - name: Deploy to ECS
         if: vars.ECS_SERVICE != ''
+        env:
+          CLUSTER: ${{ vars.ECS_CLUSTER }}
+          SERVICE: ${{ vars.ECS_SERVICE }}
+          IMAGE_URI: ${{ steps.image.outputs.uri }}
         run: |
-          aws ecs update-service --cluster "${{ vars.ECS_CLUSTER }}" --service "${{ vars.ECS_SERVICE }}" --force-new-deployment >/dev/null
-          aws ecs wait services-stable --cluster "${{ vars.ECS_CLUSTER }}" --services "${{ vars.ECS_SERVICE }}"
-          echo "Deployed ${GITHUB_SHA}"
+          current=$(aws ecs describe-services --cluster "$CLUSTER" --services "$SERVICE" \
+                      --query 'services[0].taskDefinition' --output text)
+          aws ecs describe-task-definition --task-definition "$current" --query taskDefinition > current.json
+          jq --arg img "$IMAGE_URI" '
+            .containerDefinitions |= map(if .name == "app" then .image = $img else . end)
+            | del(.taskDefinitionArn, .revision, .status, .requiresAttributes, .compatibilities, .registeredAt, .registeredBy)
+          ' current.json > next.json
+          next=$(aws ecs register-task-definition --cli-input-json file://next.json \
+                   --query taskDefinition.taskDefinitionArn --output text)
+          echo "New task definition: $next"
+          aws ecs update-service --cluster "$CLUSTER" --service "$SERVICE" --task-definition "$next" >/dev/null
+          aws ecs wait services-stable --cluster "$CLUSTER" --services "$SERVICE"
+
+      - name: Check the live version
+        if: vars.ECS_SERVICE != '' && vars.APP_URL != ''
+        run: |
+          for i in $(seq 1 36); do
+            v=$(curl -fsS "${{ vars.APP_URL }}/healthz" | jq -r .version 2>/dev/null || true)
+            if [ "$v" = "${{ steps.v.outputs.sha }}" ]; then
+              echo "Live: ${{ vars.APP_URL }} is serving $v"
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "::error::${{ vars.APP_URL }}/healthz still reports '$v', not ${{ steps.v.outputs.sha }}"
+          exit 1
+
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "### Production deploy"
+            echo "* Commit: \`${{ steps.v.outputs.sha }}\`"
+            echo "* Image: \`${{ steps.image.outputs.uri }}\`"
+            echo "* URL: ${{ vars.APP_URL }}"
+            echo "* Result: ${{ job.status }}"
+          } >> "$GITHUB_STEP_SUMMARY"

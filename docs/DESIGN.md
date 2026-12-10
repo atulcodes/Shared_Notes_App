@@ -7,7 +7,7 @@
 | | |
 |---|---|
 | Status | v1 implemented |
-| Last updated | 2026-12-10 (activation, view-only sharing, normalised schema, logging) |
+| Last updated | 2026-12-10 (production and local environments, one-button deploy) |
 | Repo | https://github.com/atulcodes/Shared_Notes_App |
 
 ---
@@ -136,7 +136,7 @@ flowchart LR
 | Front end | Vanilla JS modules + CSS | Crisp, fast, nothing to build |
 | Container | Multi-stage build → distroless `static:nonroot` | ~13 MB, no shell, non-root |
 | Cloud | AWS ECS Fargate, ALB, RDS, ECR, Secrets Manager | Managed, no servers to patch; the ALB supports WebSockets natively |
-| CI/CD | GitHub Actions (OIDC → IAM role) | Tests on every push; build → ECR → ECS on `main`, with no long-lived AWS keys |
+| CI/CD | GitHub Actions (OIDC → IAM role) | Tests on every push; production deploys by a **Deploy to production** button (manual `workflow_dispatch`), with no long-lived AWS keys |
 
 **Alternatives considered.**
 * *Operational transform (OT) on the server:* rejected because it needs
@@ -495,7 +495,7 @@ activation link") before they can use the app. Admins keep their type.
 | `PATCH /api/admin/users/{userId}` `{userType}` | `users:manage` | Change a user's type (not your own admin rights) |
 | `DELETE /api/admin/users/{userId}` | `users:manage` | Delete a user and every note they own (not yourself) |
 | `GET /api/admin/notes?q=` | `users:manage` | All notes (up to 500); searches title, owner name and email |
-| `GET /healthz` | public | Liveness plus a DB ping (used by the ALB) |
+| `GET /healthz` | public | Liveness plus a DB ping (used by the ALB). Returns `{"ok":true,"version":"<commit SHA or dev>","openNotes":n}`; the deploy workflow waits for `version` to match |
 
 Errors use the shape `{"error":"human readable message","code":"…"}`;
 `code` is present only where the client acts on it (`not_activated`).
@@ -580,10 +580,40 @@ That is acceptable for the target scale, but it is the main trade-off of v1.
 
 ## 9. Deployment
 
-* **Local:** `docker compose up --build` starts Postgres, Mailpit and the
-  app on `:8080` (`docker compose logs -f app` for logs; set
-  `LOG_LEVEL=debug` for detail).
-* **AWS** (step by step in [DEPLOY_AWS.md](DEPLOY_AWS.md)):
+There are exactly two environments. They share nothing: local never points
+at production data, mail or AWS resources.
+
+| | Local (development) | Production |
+|---|---|---|
+| Where | Your machine, `docker compose up --build` | AWS `ap-south-1` (Mumbai), close to users in India |
+| URL | http://localhost:8080 | `https://notes.<your domain>` (Route 53 + ACM certificate) |
+| App | Built from the working tree | Image `<ECR repo>:<commit SHA>` (immutable tags) |
+| Database | Postgres container (volume `pgdata`) | RDS PostgreSQL 17, private |
+| Email | Mailpit, inbox at http://localhost:8025 | Amazon SES |
+| Logs | `text`, `info` (`debug` via `.env`; `docker compose logs -f app`) | `json`, `info`, CloudWatch Logs |
+| Settings | Defaults in `docker-compose.yml`, overrides in an untracked `.env` (template: `.env.example`) | ECS task definition env vars and Secrets Manager |
+| Deploys | Rebuild the container | **Actions → Deploy to production → Run workflow** |
+
+**One-button production deploy** (`.github/workflows/deploy.yml`, set up in
+DEPLOY_AWS.md Parts 2c and 10):
+
+1. Runs only on demand (`workflow_dispatch`), in the GitHub Environment
+   `production`, from `main` or a `v*` tag. One deploy at a time.
+2. Refuses a commit whose CI run (`ci.yml`) hasn't passed.
+3. Builds the image with `VERSION=<SHA>` baked in and pushes `:<SHA>` to
+   ECR, or reuses it if that tag already exists.
+4. Copies the service's current task definition, swaps in the new image,
+   registers a new revision and points the service at it. ECS rolls it out
+   (with the deployment circuit breaker rolling back a failing task) and the
+   workflow waits for the service to be stable.
+5. Polls `APP_URL/healthz` until it reports the new `version`, so a green
+   run means the new code is serving.
+
+**Rollback:** run the same workflow with the `commit` input set to an older
+SHA; its image is reused. Migrations only go forward, so rolling back past a
+schema change needs care (DEPLOY_AWS.md Part 10c).
+
+**AWS** (step by step in [DEPLOY_AWS.md](DEPLOY_AWS.md)):
 
 ```mermaid
 flowchart LR
@@ -594,7 +624,8 @@ flowchart LR
   ECS -. DB credentials .-> SM[Secrets Manager<br/>RDS-managed secret]
   ECS -. logs .-> CW[CloudWatch Logs]
   ECS -->|SMTP 587 STARTTLS| SES[Amazon SES<br/>activation, email-change + reset email]
-  GH[GitHub Actions] -->|OIDC role: push image, redeploy| ECR
+  GH[GitHub Actions<br/>Deploy button] -->|OIDC role: push image, new task def revision| ECR
+  DNS[Route 53<br/>notes.your domain] -->|Alias| ALB
 ```
 
 **Security groups.** Internet → ALB on 80/443 only. ALB → app on 8080 only.
@@ -729,9 +760,29 @@ production they are JSON lines on stdout, collected by CloudWatch Logs.
 | 2026-12-10 | Logging with stdlib `log/slog`, request and user IDs carried in the context by a wrapping handler | No dependency; every layer logs with `ctx` and gets correlation for free, including the audit log and background email sends. JSON in production for CloudWatch Logs Insights |
 | 2026-12-10 | Expected rejections (4xx) at `debug`, the access line at `info`, 5xx at `error` | Production logs stay readable and alarms can key on `level=ERROR`, while debug still explains every refusal |
 | 2026-12-10 | Admin access to private notes is logged, not blocked | "Admin has all permissions" was the requirement; the audit log gives accountability |
+| 2026-12-10 | Two environments: local (docker compose) and production (AWS Mumbai); no staging | The user's request. Local already mirrors production's stack (Postgres, SMTP via Mailpit); a staging copy would double the AWS bill for a small app |
+| 2026-12-10 | Production deploys by a manual button (`workflow_dispatch`), not on every push to `main`; no approval step | The user wants to choose when production changes, with one click. A required-reviewer gate can be added to the `production` environment later without code changes |
+| 2026-12-10 | The deploy job runs in a GitHub Environment, and the IAM role trusts only `environment:production` | Only workflows targeting that environment (restricted to `main` and `v*` tags) can assume the AWS role; a PR or other branch can't |
+| 2026-12-10 | Images tagged by commit SHA with immutable ECR tags; each deploy registers a task definition revision | Every deploy is traceable to a commit, a tag can't be overwritten, and rollback is redeploying an older SHA. With `:latest` and `--force-new-deployment` the running version was unknowable and rollback impossible |
+| 2026-12-10 | Version baked in at build (`-ldflags -X main.version`) and reported by `/healthz` | Lets the workflow prove the new code is live, and lets anyone check what production runs |
+| 2026-12-10 | Region `ap-south-1` (Mumbai) and a Route 53 domain | Lowest latency for users across India; Route 53 Alias records and ACM DNS validation work without extra steps |
 
 ## 13. Changelog
 
+* **2026-12-10.** Production and local environments:
+  * **One-button deploy.** `deploy.yml` now runs only from **Actions →
+    Deploy to production → Run workflow** (optional `commit` input for
+    rollback), in the GitHub Environment `production`. It requires green CI,
+    builds `:<SHA>` images (ECR tags immutable), registers a new task
+    definition revision and waits until `/healthz` reports the new version.
+  * **`/healthz`** returns `version` (set at build via `VERSION` build arg).
+  * **Production** in `ap-south-1` (Mumbai) behind a domain (Route 53 +
+    ACM). DEPLOY_AWS.md gains Part 0 (domain) and Part 10c (deploy and
+    rollback); the OIDC trust policy now names
+    `environment:production`, and the deploy policy adds
+    `ecs:RegisterTaskDefinition`, `ecs:DescribeTaskDefinition`,
+    `ecr:DescribeImages` and `iam:PassRole`.
+  * **Local** settings template `.env.example` (copy to `.env`).
 * **2026-12-10.** Account activation, view-only sharing, normalised schema
   and logging:
   * **Activation.** Registration (username + email required) no longer

@@ -81,6 +81,7 @@ type Options struct {
 	AllowedOrigins []string // extra WebSocket origins
 	TrustProxy     bool     // take the client IP from X-Forwarded-For
 	AuthRatePerMin int      // unauthenticated account requests per IP per minute
+	Version        string   // build version (git commit), reported by /healthz
 }
 
 type Server struct {
@@ -143,7 +144,7 @@ func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusServiceUnavailable, "database unavailable")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "openNotes": s.Live.ActiveHubs()})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "version": s.Options.Version, "openNotes": s.Live.ActiveHubs()})
 }
 
 // background runs fn without delaying the response (for example sending

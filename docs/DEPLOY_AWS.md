@@ -1,16 +1,21 @@
 # Deploying Shared Notes on AWS: console guide
 
-This guide sets up the production environment with the AWS web console only.
-You don't need the AWS CLI on your machine. Once it's done, every push to
-`main` builds a new image and deploys it automatically through GitHub
-Actions.
+This guide sets up the **production** environment with the AWS web console
+only, in the **Mumbai region (`ap-south-1`)** so users in India get low
+latency. You don't need the AWS CLI on your machine. Once it's done, you
+deploy with **one button**: GitHub → **Actions** → **deploy** → **Run
+workflow** (Part 10c). Pushes never deploy by themselves.
+
+The other environment is **local development** with docker compose (see
+the README); it shares nothing with production.
 
 **What you'll create:**
 
 ```
 Internet ──HTTPS──▶ Application Load Balancer ──▶ ECS Fargate (1 task, the app) ──▶ RDS PostgreSQL
                                                      ▲ image from ECR, DB password from Secrets Manager
-GitHub Actions ──(OIDC role)──▶ ECR push + ECS redeploy
+GitHub Actions "Run workflow" ──(OIDC role)──▶ ECR push + new ECS task definition revision
+notes.yourdomain.in ──Route 53──▶ the load balancer (HTTPS certificate from ACM)
 ```
 
 **Time:** about 60–90 minutes of work, mostly waiting for RDS and the
@@ -19,29 +24,70 @@ and password-reset email) can take **up to a day** to be approved, so
 start Part 4b early. **New accounts can't be used until their activation
 email arrives**, so until SES is approved only people whose addresses you
 verified in SES can sign up.
-**Cost:** roughly **$65–80/month** in us-east-1 (§ Costs).
+**Cost:** roughly **$60–75/month** in Mumbai, plus the domain (§ Costs).
 
 > **Conventions.**
-> * Use **one region** for everything, for example `us-east-1` or
->   `ap-south-1`. Check the region selector at the top right of the console
->   before every part.
-> * Replace `<REGION>`, `<ACCOUNT_ID>` (top-right menu → your account ID)
->   and the other `<…>` values with your own.
+> * Use **one region** for everything: **Asia Pacific (Mumbai)
+>   `ap-south-1`**. Check the region selector at the top right of the
+>   console before every part (Route 53 and IAM are global and show
+>   "Global" instead).
+> * `yourdomain.in` stands for the domain you buy in Part 0, and
+>   `notes.yourdomain.in` for the app's address. Replace them, and
+>   `<ACCOUNT_ID>` (top-right menu → your account ID) and the other `<…>`
+>   values, with your own.
 > * Keep a scratch note open: you'll copy several values (marked 📋)
 >   between steps.
+> * **Set up from an earlier version of this guide** (deploy on every
+>   push)? Do Part 2b steps 5–6 (trust policy and the new permissions),
+>   Part 2c steps 1–4 (the `production` environment), and Part 10b, then
+>   delete the old *repository* variables. Moving an existing setup to
+>   Mumbai means creating it again there and copying the data (RDS
+>   snapshot copy to `ap-south-1`).
 > * Console layouts change from time to time. If a label differs slightly,
 >   look for the equivalent option.
 
 ---
 
+## Part 0: Domain name
+
+People reach the app at an address like `https://notes.yourdomain.in`. You
+need a domain whose DNS is hosted in **Route 53**, which makes the
+certificate (Part 7), email (Part 4b) and address (Part 11) one click each.
+Pick **one** of these:
+
+* **A. Buy it in Route 53** (simplest; `.com` about $14/year, `.in` if
+  Route 53 lists it for you).
+  1. **Route 53** → **Domains → Registered domains** → **Register
+     domains**.
+  2. Search for the name, add it to the cart, fill in the contact details
+     (turn on **privacy protection**), and pay.
+  3. Route 53 creates the **hosted zone** for you. Registration takes from
+     minutes to a few hours; you get an email when it's done.
+* **B. Buy a `.in` at an Indian registrar** (GoDaddy India, BigRock,
+  Hostinger and others; about ₹600–1,000/year), then hand its DNS to
+  Route 53:
+  1. **Route 53** → **Hosted zones** → **Create hosted zone**. Domain name:
+     `yourdomain.in`, type **Public** → **Create**.
+  2. Open the zone and 📋 copy the four **NS** values
+     (`ns-123.awsdns-…`).
+  3. At your registrar, open the domain's **DNS / Nameservers** settings,
+     choose **custom nameservers**, and paste the four values (without
+     the trailing dots).
+  4. Wait for it to take effect, usually under an hour (up to 48 hours).
+     Check with `nslookup -type=NS yourdomain.in`.
+
+> The hosted zone costs $0.50/month. Leave the domain's **auto-renew** on:
+> if it lapses, the app's address stops working.
+
 ## Part 1: Container registry (ECR)
 
 1. Open **Elastic Container Registry** → **Private registry → Repositories**
    → **Create repository**.
-2. **Repository name:** `shared-notes`. Leave image tag mutability as
-   **Mutable** (the deploy pushes `latest`) and encryption as AES-256.
+2. **Repository name:** `shared-notes`. Set image tag mutability to
+   **Immutable**: each image is tagged with its git commit, so a tag must
+   never change. Leave encryption as AES-256.
 3. Click **Create**. 📋 Copy the **URI**
-   (`<ACCOUNT_ID>.dkr.ecr.<REGION>.amazonaws.com/shared-notes`).
+   (`<ACCOUNT_ID>.dkr.ecr.ap-south-1.amazonaws.com/shared-notes`).
 
 ## Part 2: Let GitHub Actions deploy without stored keys (OIDC)
 
@@ -64,10 +110,27 @@ verified in SES can sign up.
    * Audience: `sts.amazonaws.com`.
    * GitHub organization: `atulcodes`.
    * GitHub repository: `Shared_Notes_App`.
-   * GitHub branch: `main`.
+   * GitHub branch: leave empty (step 5 restricts it to the `production`
+     environment instead).
 3. Click **Next**. Don't attach any policies yet. Click **Next**.
 4. **Role name:** `shared-notes-github-deploy` → **Create role**.
-5. Open the role → **Permissions** → **Add permissions → Create inline
+5. **Only the production deploy job may use this role.** Open the role →
+   **Trust relationships** → **Edit trust policy**, and replace the
+   `token.actions.githubusercontent.com:sub` condition so the whole
+   `Condition` block reads:
+
+   ```json
+   "Condition": {
+     "StringEquals": {
+       "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
+       "token.actions.githubusercontent.com:sub": "repo:atulcodes/Shared_Notes_App:environment:production"
+     }
+   }
+   ```
+
+   → **Update policy**. (A job that runs in a GitHub *environment* presents
+   that environment, not the branch, to AWS.)
+6. Open the role → **Permissions** → **Add permissions → Create inline
    policy** → **JSON**, and paste this (replace the placeholders):
 
    ```json
@@ -79,37 +142,60 @@ verified in SES can sign up.
          "Effect": "Allow",
          "Action": [
            "ecr:BatchCheckLayerAvailability", "ecr:BatchGetImage", "ecr:CompleteLayerUpload",
-           "ecr:InitiateLayerUpload", "ecr:PutImage", "ecr:UploadLayerPart"
+           "ecr:InitiateLayerUpload", "ecr:PutImage", "ecr:UploadLayerPart", "ecr:DescribeImages"
          ],
-         "Resource": "arn:aws:ecr:<REGION>:<ACCOUNT_ID>:repository/shared-notes"
+         "Resource": "arn:aws:ecr:ap-south-1:<ACCOUNT_ID>:repository/shared-notes"
        },
        {
          "Effect": "Allow",
          "Action": ["ecs:UpdateService", "ecs:DescribeServices"],
-         "Resource": "arn:aws:ecs:<REGION>:<ACCOUNT_ID>:service/notes-cluster/notes-service"
+         "Resource": "arn:aws:ecs:ap-south-1:<ACCOUNT_ID>:service/notes-cluster/notes-service"
+       },
+       {
+         "Effect": "Allow",
+         "Action": ["ecs:DescribeTaskDefinition", "ecs:RegisterTaskDefinition"],
+         "Resource": "*"
+       },
+       {
+         "Effect": "Allow",
+         "Action": "iam:PassRole",
+         "Resource": "arn:aws:iam::<ACCOUNT_ID>:role/ecsTaskExecutionRole",
+         "Condition": { "StringEquals": { "iam:PassedToService": "ecs-tasks.amazonaws.com" } }
        }
      ]
    }
    ```
-6. **Policy name:** `deploy` → **Create policy**.
-7. 📋 Copy the role **ARN** (`arn:aws:iam::<ACCOUNT_ID>:role/shared-notes-github-deploy`).
 
-### 2c. Tell GitHub about it, then push the first image
+   The last two statements let each deploy register a new task definition
+   revision that points at the new image (ECS doesn't allow narrowing
+   those two actions to one resource).
+7. **Policy name:** `deploy` → **Create policy**.
+8. 📋 Copy the role **ARN** (`arn:aws:iam::<ACCOUNT_ID>:role/shared-notes-github-deploy`).
 
-1. On GitHub, open the repo → **Settings** → **Secrets and variables** →
-   **Actions** → **Variables** tab → **New repository variable**.
-2. Add these three:
+### 2c. Create the `production` environment on GitHub, then push the first image
+
+1. On GitHub, open the repo → **Settings** → **Environments** → **New
+   environment** → name it `production` → **Configure environment**.
+2. **Deployment protection rules:** leave **Required reviewers** off, so
+   the button deploys straight away.
+3. **Deployment branches and tags:** choose **Selected branches and tags**
+   → **Add deployment branch or tag rule** → `main`, and add a second rule
+   for tags matching `v*`. Only these can be deployed.
+4. Under **Environment variables** → **Add variable**, add:
 
    | Name | Value |
    |---|---|
-   | `AWS_REGION` | `<REGION>` |
+   | `AWS_REGION` | `ap-south-1` |
    | `AWS_ROLE_ARN` | the role ARN from 2b |
    | `ECR_REPOSITORY` | `shared-notes` |
 
-3. Go to the **Actions** tab → **deploy** workflow → **Run workflow** →
-   `main`.
-4. Wait for it to go green. In ECR you should now see the image tagged
-   `latest`. (The ECS step is skipped until Part 10.)
+   (`ECS_CLUSTER`, `ECS_SERVICE` and `APP_URL` come in Part 10b.)
+5. Go to the **Actions** tab → **deploy** → **Run workflow** → branch
+   `main` → **Run workflow**. It first checks that CI passed for that
+   commit, so wait for the **ci** run on `main` to be green.
+6. When it's green, open the image in ECR. 📋 Copy its **image tag** (the
+   40-character commit ID); the task definition in Part 9b starts from it.
+   The ECS steps are skipped until Part 10b.
 
 ## Part 3: Security groups (firewall rules)
 
@@ -156,9 +242,9 @@ this order**, because each rule refers to the group before it.
    with Parts 5–8 meanwhile.
 8. When the status is *Available*, open `notes-db` and copy two values:
    * 📋 **Endpoint**, from *Connectivity & security*
-     (`notes-db.xxxx.<REGION>.rds.amazonaws.com`).
+     (`notes-db.xxxx.ap-south-1.rds.amazonaws.com`).
    * 📋 **Secret ARN**, from *Configuration* → *Master credentials ARN*
-     (`arn:aws:secretsmanager:<REGION>:<ACCOUNT_ID>:secret:rds!db-…`).
+     (`arn:aws:secretsmanager:ap-south-1:<ACCOUNT_ID>:secret:rds!db-…`).
 
 ## Part 4b: Email for activation and password resets (Amazon SES)
 
@@ -169,7 +255,7 @@ it's opened), a **confirmation link** when someone changes their email, and
 
 1. **Verify your sending domain.**
    * Go to **Amazon SES** → **Configuration → Identities** → **Create
-     identity** → **Domain**, and enter `yourdomain.com`.
+     identity** → **Domain**, and enter `yourdomain.in`.
    * Keep **Easy DKIM** (RSA 2048-bit).
    * If the domain is in Route 53, tick **Publish DNS records to Route 53**.
      Otherwise add the three DKIM **CNAME** records SES shows at your DNS
@@ -192,7 +278,7 @@ it's opened), a **confirmation link** when someone changes their email, and
      verified addresses.
 3. **Create SMTP credentials.**
    * Go to **SES** → **SMTP settings**. 📋 Note the **SMTP endpoint**
-     (`email-smtp.<REGION>.amazonaws.com`, port **587**).
+     (`email-smtp.ap-south-1.amazonaws.com`, port **587**).
    * Click **Create SMTP credentials** → **Create user**.
    * 📋 Copy the **SMTP user name** and **SMTP password** now. They are
      shown **once**. These are not your AWS console credentials.
@@ -257,19 +343,18 @@ fields @timestamp, method, path, status, duration_ms | filter msg = "http reques
 fields @timestamp, action, actor_username, note, user | filter msg = "audit" | sort @timestamp desc
 ```
 
-## Part 7: HTTPS certificate (skip if you have no domain yet)
+## Part 7: HTTPS certificate
 
 1. **Certificate Manager (ACM)** in the **same region** → **Request** →
    **Request a public certificate**.
-2. **Domain name:** for example `notes.yourdomain.com`. Choose **DNS
+2. **Domain name:** for example `notes.yourdomain.in`. Choose **DNS
    validation** → **Request**.
-3. Open the certificate and add the shown **CNAME** record at your DNS
-   provider. If the domain is in Route 53, click **Create records in
-   Route 53**.
+3. Open the certificate and click **Create records in Route 53** (the zone
+   from Part 0) → **Create records**.
 4. Wait until the status is **Issued**, usually 5–30 minutes.
 
-> No domain? You can run on the load balancer's `http://…elb.amazonaws.com`
-> address for testing. In that case:
+> Domain not ready yet? You can run on the load balancer's
+> `http://…elb.amazonaws.com` address for testing. In that case:
 > * Skip the HTTPS listener in Part 8.
 > * Set `SECURE_COOKIES` to `false` in Part 9.
 >
@@ -340,9 +425,11 @@ Click **Create**.
    * `MAIL_FROM` must use the domain or address you verified in SES.
 
    The other values to fill in:
-   * `<ECR_URI>` from Part 1.
+   * `<ECR_URI>` from Part 1 and `<IMAGE_TAG>` from Part 2c. Later
+     deploys create new revisions of this task definition with the new
+     image, keeping everything else.
    * `<DB_ENDPOINT>` and `<SECRET_ARN>` from Part 4.
-   * `<REGION>` and `<ACCOUNT_ID>`.
+   * `ap-south-1` and `<ACCOUNT_ID>`.
 3. Set `SECURE_COOKIES` to `"false"` **only** if you skipped HTTPS.
    * `LOG_LEVEL` can be `debug` while you investigate a problem (more
      detail, more log volume), then back to `info`. Changing it means a new
@@ -362,7 +449,7 @@ Click **Create**.
   "containerDefinitions": [
     {
       "name": "app",
-      "image": "<ECR_URI>:latest",
+      "image": "<ECR_URI>:<IMAGE_TAG>",
       "essential": true,
       "portMappings": [{ "containerPort": 8080, "protocol": "tcp" }],
       "environment": [
@@ -373,10 +460,10 @@ Click **Create**.
         { "name": "SECURE_COOKIES", "value": "true" },
         { "name": "MAX_EDITORS_PER_NOTE", "value": "10" },
         { "name": "ADMIN_EMAILS", "value": "<YOUR_EMAIL>" },
-        { "name": "APP_BASE_URL", "value": "https://notes.yourdomain.com" },
-        { "name": "SMTP_HOST", "value": "email-smtp.<REGION>.amazonaws.com" },
+        { "name": "APP_BASE_URL", "value": "https://notes.yourdomain.in" },
+        { "name": "SMTP_HOST", "value": "email-smtp.ap-south-1.amazonaws.com" },
         { "name": "SMTP_PORT", "value": "587" },
-        { "name": "MAIL_FROM", "value": "Shared Notes <no-reply@yourdomain.com>" },
+        { "name": "MAIL_FROM", "value": "Shared Notes <no-reply@yourdomain.in>" },
         { "name": "LOG_LEVEL", "value": "info" },
         { "name": "LOG_FORMAT", "value": "json" },
         { "name": "UNACTIVATED_ACCOUNT_TTL_DAYS", "value": "7" }
@@ -391,7 +478,7 @@ Click **Create**.
         "logDriver": "awslogs",
         "options": {
           "awslogs-group": "/ecs/shared-notes",
-          "awslogs-region": "<REGION>",
+          "awslogs-region": "ap-south-1",
           "awslogs-stream-prefix": "app"
         }
       },
@@ -459,30 +546,65 @@ Click **Create**.
 6. Click **Create**. After 2–4 minutes the service should show **1/1 tasks
    running**, and the target in `notes-tg` should be **healthy**.
 
-### 10b. Turn on automatic deploys
+### 10b. Connect the deploy button to the service
 
-Add two more GitHub repository variables (as in Part 2c):
+In GitHub → **Settings** → **Environments** → `production`, add three more
+environment variables:
 
 | Name | Value |
 |---|---|
 | `ECS_CLUSTER` | `notes-cluster` |
 | `ECS_SERVICE` | `notes-service` |
+| `APP_URL` | `https://notes.yourdomain.in` (no trailing slash) |
 
-From now on, every push to `main` builds an image, pushes it to ECR, and
-redeploys the service.
+### 10c. Deploying (the button) and rolling back
 
-## Part 11: DNS (if using a domain)
+**To deploy:** merge or push to `main`, wait for **ci** to go green, then
+GitHub → **Actions** → **deploy** → **Run workflow** → branch `main` →
+**Run workflow**. The run:
 
-* **Route 53:** open the hosted zone → **Create record**.
-  * Name `notes`, type **A**, **Alias** on.
-  * Route traffic to **Alias to Application and Classic Load Balancer** →
-    your region → `notes-alb`.
-* **Other DNS provider:** add a **CNAME** from `notes.yourdomain.com` to
-  the ALB DNS name.
+1. refuses commits whose CI didn't pass;
+2. builds the image tagged with the commit ID (or reuses it if that commit
+   was built before) and pushes it to ECR;
+3. registers a new task definition revision with that image and updates
+   the service; ECS stops the old task and starts the new one (users see
+   "Reconnecting…" for about a minute; their edits are kept);
+4. waits until `APP_URL/healthz` reports the new commit as `version`.
+
+The run page links to the live URL and shows the commit and image in its
+summary. To release a named version, push a tag first (`git tag v1.4.0 &&
+git push origin v1.4.0`) and pick it under **Use workflow from**.
+
+**To roll back:** **Run workflow** again with the **commit** field set to
+the commit that was live before (the previous run's summary shows it, and
+`/healthz` shows what's live now). The image is already in ECR, so it
+deploys in a couple of minutes.
+
+> **Rollbacks across database changes.** The app migrates the database
+> forward when it starts, and old versions don't undo that. Rolling back
+> past a release that added a migration (a new file in `migrations/`) can
+> break the old version. Fix forward instead, or restore the RDS snapshot
+> taken before that deploy.
+
+If a new version fails its health checks, the ECS **deployment circuit
+breaker** (Part 10, step 3) puts the previous revision back by itself and
+the run fails.
+
+## Part 11: DNS
+
+1. **Route 53** → **Hosted zones** → `yourdomain.in` → **Create record**.
+2. Record name `notes`, type **A**, turn **Alias** on.
+3. Route traffic to **Alias to Application and Classic Load Balancer** →
+   **Asia Pacific (Mumbai)** → `notes-alb` → **Create records**.
+4. Optional: also send `yourdomain.in` itself (record name empty) to the
+   same load balancer, and add it to the certificate in Part 7.
+
+`https://notes.yourdomain.in` works from anywhere, India included, usually
+within a few minutes.
 
 ## Part 12: Verify
 
-1. Open `https://notes.yourdomain.com/healthz` (or
+1. Open `https://notes.yourdomain.in/healthz` (or
    `http://<ALB DNS>/healthz`). You should see `{"ok":true,…}`.
 2. Open the site and register **two** accounts, using a second browser or a
    private window for the second one. Registration needs a **username and
@@ -527,17 +649,19 @@ redeploys the service.
 * **Budgets:** Billing → Budgets → create a monthly cost budget with an
   email alert.
 
-## Costs (approximate, us-east-1, on-demand)
+## Costs (approximate, Mumbai `ap-south-1`, on-demand)
 
 | Item | ≈ $/month |
 |---|---|
-| Fargate, 0.5 vCPU / 1 GB, 24×7 | 18 |
-| Application Load Balancer (base plus light LCU usage) | 18–22 |
-| RDS db.t4g.micro Single-AZ + 20 GB gp3 | 15 |
+| Fargate, 0.5 vCPU / 1 GB, 24×7 | 15–18 |
+| Application Load Balancer (base plus light LCU usage) | 17–21 |
+| RDS db.t4g.micro Single-AZ + 20 GB gp3 | 14–16 |
 | Public IPv4 addresses (ALB ×2, task ×1) | 11 |
 | Secrets Manager (2 secrets), ECR, CloudWatch Logs | 2–3 |
+| Route 53 hosted zone | 0.50 |
 | Amazon SES ($0.10 per 1,000 emails) | < 1 |
-| **Total** | **≈ 65–80** |
+| **Total** | **≈ 60–75** |
+| Domain (yearly) | `.in` ≈ ₹600–1,000 at an Indian registrar; `.com` ≈ $14 in Route 53 |
 
 Multi-AZ RDS adds about $13. Check the AWS Pricing Calculator for your
 region.
@@ -559,7 +683,12 @@ region.
 | No reset, activation or email-change email arrives | Reset emails go only to an activated account's email. Search the logs for `level = "ERROR"` around that time (`activation email failed`, `password reset request failed`). Common causes: SES is still in the **sandbox** (the recipient isn't verified), `MAIL_FROM` isn't a verified identity, wrong SMTP credentials (these are SES SMTP credentials, not IAM access keys), or `SMTP_HOST` is in a different region from the identity. The log line `SMTP_HOST not set` means emails aren't sent at all |
 | A user reports an error | Ask for the `X-Request-Id` of the failing request (browser devtools → Network → the request → Response headers), then run the "Everything that happened in one request" query from Part 6 |
 | Reset link points to `localhost` | Set `APP_BASE_URL` in the task definition and redeploy |
-| GitHub deploy fails with `Not authorized to perform sts:AssumeRoleWithWebIdentity` | The role's trust policy repo/branch doesn't match `atulcodes/Shared_Notes_App` on `main` |
+| GitHub deploy fails with `Not authorized to perform sts:AssumeRoleWithWebIdentity` | The role's trust policy `sub` must be `repo:atulcodes/Shared_Notes_App:environment:production` (Part 2b step 5), and the job must run in the `production` environment |
+| Deploy stops at "CI has not passed" | The commit hasn't got a green **ci** run. Push it to `main` (or open a PR), wait for CI, then run the deploy again |
+| Deploy can't be started from a branch | The `production` environment only allows `main` and `v*` tags (Part 2c). Merge to `main` first |
+| Deploy fails at "Deploy to ECS" with `AccessDenied` on `RegisterTaskDefinition` or `iam:PassRole` | The deploy role's inline policy is missing the last two statements of Part 2b |
+| Deploy fails at "Check the live version" | The service is still running the old version: a health check failed and the circuit breaker rolled back. Check the ECS service **Deployments** tab and the task logs |
+| `notes.yourdomain.in` doesn't resolve | The registrar's nameservers don't match the hosted zone's four NS values (Part 0), or the Alias record is missing (Part 11) |
 
 ## Tearing it down
 
