@@ -2,8 +2,8 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"net/http"
-	"time"
 
 	"github.com/atulcodes/Shared_Notes_App/internal/auth"
 	"github.com/atulcodes/Shared_Notes_App/internal/rbac"
@@ -30,6 +30,7 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.signIn(w, r, u, http.StatusCreated)
+	s.background("verification email", func(ctx context.Context) error { return s.Verifier.Send(ctx, u) })
 }
 
 func (s *Server) login(w http.ResponseWriter, r *http.Request) {
@@ -78,15 +79,9 @@ func (s *Server) forgotPassword(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		if err := s.Resets.RequestReset(ctx, email); err != nil {
-			s.Log.Error("password reset request", "err", err)
-		}
-	}()
+	s.background("password reset request", func(ctx context.Context) error { return s.Resets.RequestReset(ctx, email) })
 	writeJSON(w, http.StatusAccepted, map[string]string{
-		"message": "If an account uses that email, we've sent a link to reset its password.",
+		"message": "If an account has verified that email, we've sent it a link to reset the password.",
 	})
 }
 
@@ -101,4 +96,44 @@ func (s *Server) resetPassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.signIn(w, r, u, http.StatusOK)
+}
+
+// verifyEmail needs no session: the link may be opened in another browser.
+func (s *Server) verifyEmail(w http.ResponseWriter, r *http.Request) {
+	var body struct{ Token string }
+	if !decode(w, r, &body) {
+		return
+	}
+	u, err := s.Verifier.Verify(r.Context(), body.Token)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{
+		"message": fmt.Sprintf("Thanks, your email is verified for @%s.", u.Username),
+	})
+}
+
+func (s *Server) resendVerification(w http.ResponseWriter, r *http.Request, u store.User) {
+	if err := s.Verifier.Send(r.Context(), u); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]string{"message": "Sent. Check your inbox at " + u.Email + "."})
+}
+
+func (s *Server) changeEmail(w http.ResponseWriter, r *http.Request, u store.User) {
+	var body struct{ Email, Password string }
+	if !decode(w, r, &body) {
+		return
+	}
+	u, err := s.Accounts.ChangeEmail(r.Context(), u, body.Email, body.Password)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, meBody(u))
+	if !u.EmailVerified {
+		s.background("verification email", func(ctx context.Context) error { return s.Verifier.Send(ctx, u) })
+	}
 }

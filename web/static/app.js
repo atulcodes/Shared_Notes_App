@@ -14,7 +14,7 @@ async function route() {
   const mode = path.slice(1);
 
   // Links from emails work whether or not this browser is signed in.
-  if (mode === "reset") {
+  if (AUTH_MODES[mode]?.needsToken) {
     closeOpenNote();
     state.shell = null;
     return showAuth(mode, new URLSearchParams(query).get("token") || "");

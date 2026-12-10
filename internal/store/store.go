@@ -18,7 +18,8 @@ import (
 
 var (
 	ErrNotFound      = errors.New("not found")
-	ErrEmailTaken    = errors.New("email already registered")
+	ErrEmailTaken    = errors.New("email already verified by another account")
+	ErrTooSoon       = errors.New("an email was sent to this account very recently")
 	ErrUsernameTaken = errors.New("username already taken")
 	ErrAlreadyShared = errors.New("note already shared with this user")
 )

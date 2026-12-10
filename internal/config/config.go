@@ -20,10 +20,11 @@ type Config struct {
 	SessionTTL        time.Duration
 	MaxEditorsPerNote int
 	AuthRatePerMin    int      // login/register attempts per minute per IP
-	AdminEmails       []string // users with these emails are made admins (lower-case)
+	AdminEmails       []string // users who verify these emails are made admins (lower-case)
 
 	BaseURL        string        // public URL of the app, used in emailed links
 	ResetTTL       time.Duration // password reset link lifetime
+	VerifyTTL      time.Duration // email verification link lifetime
 	SMTP           SMTPConfig
 	AllowedOrigins []string // extra origins allowed for WebSocket connections
 }
@@ -49,6 +50,7 @@ func Load() (Config, error) {
 		AuthRatePerMin:    envInt("AUTH_RATE_PER_MIN", 10),
 		BaseURL:           strings.TrimRight(env("APP_BASE_URL", "http://localhost:8080"), "/"),
 		ResetTTL:          time.Duration(envInt("PASSWORD_RESET_TTL_MINUTES", 30)) * time.Minute,
+		VerifyTTL:         time.Duration(envInt("EMAIL_VERIFY_TTL_HOURS", 24)) * time.Hour,
 		SMTP: SMTPConfig{
 			Host:     os.Getenv("SMTP_HOST"),
 			Port:     envInt("SMTP_PORT", 587),

@@ -30,6 +30,9 @@ export const account = {
   logout: () => request("POST", "/api/auth/logout", {}),
   forgotPassword: (email) => request("POST", "/api/auth/forgot", { email }),
   resetPassword: (token, password) => request("POST", "/api/auth/reset", { token, password }),
+  verifyEmail: (token) => request("POST", "/api/auth/verify-email", { token }),
+  resendVerification: () => request("POST", "/api/me/email/verification", {}),
+  changeEmail: (email, password) => request("PUT", "/api/me/email", { email, password }),
 };
 
 export const notes = {

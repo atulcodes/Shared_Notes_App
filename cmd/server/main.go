@@ -74,12 +74,17 @@ func run(log *slog.Logger) error {
 func newServer(cfg config.Config, st *store.Store, log *slog.Logger) *api.Server {
 	live := collab.NewManager(st, cfg.MaxEditorsPerNote)
 	auditor := audit.Logger{Log: log}
+	mailer := newMailSender(cfg.SMTP, log)
 	return &api.Server{
-		Accounts: &auth.Accounts{Store: st, AdminEmails: cfg.AdminEmails},
+		Accounts: &auth.Accounts{Store: st},
 		Sessions: &auth.Sessions{Store: st, TTL: cfg.SessionTTL, SecureCookies: cfg.SecureCookies},
 		Resets: &auth.PasswordResetter{
-			Store: st, Mail: newMailSender(cfg.SMTP, log), Live: live, Audit: auditor,
+			Store: st, Mail: mailer, Live: live, Audit: auditor,
 			BaseURL: cfg.BaseURL, TTL: cfg.ResetTTL,
+		},
+		Verifier: &auth.EmailVerifier{
+			Store: st, Mail: mailer, Audit: auditor, AdminEmails: cfg.AdminEmails,
+			BaseURL: cfg.BaseURL, TTL: cfg.VerifyTTL,
 		},
 		Notes:  &notes.Service{Store: st, Live: live, Audit: auditor},
 		Admin:  &admin.Service{Store: st, Live: live, Audit: auditor},
@@ -104,7 +109,7 @@ func newMailSender(c config.SMTPConfig, log *slog.Logger) mail.Sender {
 	return &mail.SMTPSender{Host: c.Host, Port: c.Port, Username: c.Username, Password: c.Password, From: c.From}
 }
 
-// cleanupLoop purges expired sessions and reset tokens hourly.
+// cleanupLoop purges expired sessions and email tokens hourly.
 func cleanupLoop(ctx context.Context, st *store.Store, log *slog.Logger) {
 	t := time.NewTicker(time.Hour)
 	defer t.Stop()
@@ -118,6 +123,9 @@ func cleanupLoop(ctx context.Context, st *store.Store, log *slog.Logger) {
 			}
 			if err := st.DeleteExpiredPasswordResets(ctx); err != nil {
 				log.Warn("password reset cleanup", "err", err)
+			}
+			if err := st.DeleteExpiredEmailVerifications(ctx); err != nil {
+				log.Warn("email verification cleanup", "err", err)
 			}
 		}
 	}

@@ -27,9 +27,10 @@
 | R9 | An admin with every permission | `admin` user type: open, edit, share or delete any note, manage users; an admin panel in the UI (§6.1) |
 | R10 | Room for role-based features (e.g. premium) | Every user has a `user_type` (`admin`/`std`/`premium`), and code checks **permissions** granted per type (§6.1) |
 | R11 | Forgot password | Emailed single-use reset link, 30-minute expiry; the email also reminds the user of their username (§6.2) |
+| R12 | Nobody can claim someone else's email | Emails are verified by an emailed link. Only a verified email is unique, receives reset links or grants admin (§6.3) |
 
 **Non-goals (v1):** rich text formatting, read-only sharing, public links,
-email verification and password reset, note history UI, multi-region.
+note history UI, multi-region.
 
 ## 2. Architecture
 
@@ -133,8 +134,10 @@ flowchart LR
 ## 4. Data model
 
 ```
-users(id, username CITEXT UNIQUE, email CITEXT UNIQUE, name, password_hash, user_type ∈ {admin, std, premium} DEFAULT std, created_at)
+users(id, username CITEXT UNIQUE, email CITEXT, email_verified_at, name, password_hash, user_type ∈ {admin, std, premium} DEFAULT std, created_at)
+  -- UNIQUE(email) WHERE email_verified_at IS NOT NULL
 password_resets(token_hash PK, user_id → users, expires_at, used_at, created_at)
+email_verifications(token_hash PK, user_id → users, email, expires_at, created_at)
 sessions(token_hash PK, user_id → users, expires_at)
 notes(id UUID, owner_id → users, title, content, ydoc BYTEA, snapshot_seq, created_at, updated_at)
 note_access(note_id → notes, user_id → users, role ∈ {owner, editor}, PK(note_id,user_id))
@@ -234,13 +237,13 @@ server has not issued (`S > lastSeq`) is rejected. This argument assumes a
   It must be 3–32 characters from `a-z`, `0-9`, `.`, `_` and `-`, starting
   with a letter or digit. It is enforced by the API and by a DB `CHECK`.
   * The **email is private**. Only the user and admins see it, and it is
-    used only for password recovery.
+    used only for password recovery, once verified (§6.3).
   * Sharing works by username, and collaborator lists show usernames,
     never emails.
   * An email can't be used to sign in.
 * **Passwords.** bcrypt, 8–72 characters. Unknown usernames are compared
   against a dummy hash so timing doesn't reveal which accounts exist.
-* **Rate limiting.** Login, register, forgot and reset allow 10 attempts per
+* **Rate limiting.** Login, register, forgot, reset and verify-email allow 10 attempts per
   minute per IP
   (in memory, `AUTH_RATE_PER_MIN`). Behind the ALB the client IP comes from
   the last `X-Forwarded-For` hop (`TRUST_PROXY=true`).
@@ -282,9 +285,10 @@ between tiers by editing that table alone.
 * `premium` currently has the same abilities as `std`. It exists so that
   premium features can be gated by adding a permission and granting it to
   `premium`.
-* New users get `std`. The **first admins come from `ADMIN_EMAILS`**: those
-  accounts are promoted at startup, or made admin when they register. After
-  that, admins change types in the admin panel (`PATCH
+* New users get `std`. The **first admins come from `ADMIN_EMAILS`**: an
+  account becomes admin when it **verifies** one of those emails (§6.3), or
+  at startup if it already has. Merely registering with the address grants
+  nothing. After that, admins change types in the admin panel (`PATCH
   /api/admin/users/{id}`).
 * **Lockout guards.** An admin can't remove their own admin rights or
   delete their own account through the API, so at least one admin always
@@ -293,6 +297,7 @@ between tiers by editing that table alone.
   log as `msg=audit` with the actor, action and target:
   * `set_user_type`, `delete_user`
   * `delete_note`, `share_note`, `unshare_note`
+  * `reset_password`, `verify_email`, `promote_admin`
 * **Adding a permission:**
   1. Add a constant in `internal/rbac`.
   2. Grant it in `grants`.
@@ -306,7 +311,8 @@ between tiers by editing that table alone.
 1. **Request.** `POST /api/auth/forgot {email}` **always** returns the same
    `202` body, and does the work *after* responding. Neither the response
    nor its timing reveals whether the email has an account.
-2. **Token.** If the account exists, `auth.PasswordResetter` creates 256
+2. **Token.** If an account has **verified** that email (§6.3),
+   `auth.PasswordResetter` creates 256
    random bits and stores only their SHA-256 in `password_resets`, expiring
    after `PASSWORD_RESET_TTL_MINUTES` (default 30). Older unused tokens for
    that user are deleted.
@@ -337,16 +343,68 @@ between tiers by editing that table alone.
    can still sign in after a reset, and the reset email tells them their
    username.
 
+### 6.3 Email verification
+
+**The problem it fixes.** Anyone could register with someone else's email.
+That blocked the real owner from registering, let the squatter's account
+receive the owner's password reset emails, and made anyone who typed an
+`ADMIN_EMAILS` address an admin.
+
+**The rule: an email that hasn't been verified proves nothing and grants
+nothing.**
+
+* **Uniqueness.** Only verified emails are unique, enforced by the partial
+  index `users_verified_email_key`. Registration never fails because of the
+  email, so a squatter can't block the owner and registration doesn't reveal
+  which emails exist.
+* **Recovery.** Password reset looks up only the account that **verified**
+  the email (`store.UserByVerifiedEmail`).
+* **Admin.** `ADMIN_EMAILS` grants admin only on verification, and at
+  startup only to verified accounts.
+
+**Flow** (`auth.EmailVerifier`):
+
+1. **Send.** On registration and on email change, the server emails
+   `APP_BASE_URL/#/verify?token=…` after responding. As with resets, the
+   token is 256 random bits in the URL fragment, and only its SHA-256 is
+   stored.
+   * The token is **bound to the email** it was sent to, so a link for an
+     old or mistyped address can't verify a new one.
+   * Links last `EMAIL_VERIFY_TTL_HOURS` (default 24). Earlier links stay
+     valid until they expire.
+   * Users can resend (`POST /api/me/email/verification`), with a 1-minute
+     per-account cooldown that returns `429`.
+2. **Verify.** `POST /api/auth/verify-email {token}` needs no session, so
+   the link works in any browser. In one transaction it checks the token
+   and that the user still has that email, sets `email_verified_at`, and
+   deletes the user's other tokens. If another account already verified
+   the email, the unique index rejects it with `409`. Only the inbox owner
+   can see that answer, because only they have the link.
+3. **Change email.** `PUT /api/me/email {email,password}` requires the
+   current password, so a hijacked session can't redirect recovery. A new
+   address starts unverified and gets a link.
+
+**In the UI**, a prompt in the sidebar shows the email, a **Resend link**
+button and a **Change email** button until the user verifies. `#/verify`
+confirms the link automatically on load.
+
+**Existing accounts** start unverified (migration `004`). They see the
+prompt, and they can't use "Forgot password" until they verify. Admins
+keep their type.
+
 ## 7. HTTP API
 
 | Method & path | Who | Purpose |
 |---|---|---|
-| `POST /api/auth/register` `{username,email,password,name?}` | public | Create an account and sign in (`name` defaults to the username). 409 says which of username or email is taken |
+| `POST /api/auth/register` `{username,email,password,name?}` | public | Create an account, sign in and email a verification link (`name` defaults to the username). 409 only for a taken username: emails start unverified (§6.3) |
 | `POST /api/auth/login` `{username,password}` | public | Sign in |
-| `POST /api/auth/forgot` `{email}` | public | Always `202 {message}`; emails a reset link if the account exists (§6.2) |
+| `POST /api/auth/forgot` `{email}` | public | Always `202 {message}`; emails a reset link if an account has verified that email (§6.2) |
 | `POST /api/auth/reset` `{token,password}` | public | Set a new password, revoke all sessions, sign in. 400 if the token is invalid, used or expired |
+| `POST /api/auth/verify-email` `{token}` | public | Verify an email from its link → `{message}`. 400 for an invalid or expired token, 409 if another account verified the email (§6.3) |
 | `POST /api/auth/logout` | any | End the session |
-| `GET /api/me` | user | Current user: `{id,username,email,name,userType,permissions[]}` (login, register and reset return the same) |
+| `GET /api/me` | user | Current user: `{id,username,email,emailVerified,name,userType,permissions[]}` (login, register and reset return the same) |
+| `PUT /api/me/email` `{email,password}` | user | Change email (needs the current password). It becomes unverified and a link is sent. Returns the user |
+| `POST /api/me/email/verification` | user | Resend the verification link → `202 {message}`. 429 within the cooldown, 409 if already verified |
 | `GET /api/notes` | user | Notes I own or that are shared with me (title, preview, role) |
 | `POST /api/notes` | user | Create a note → `{id}` |
 | `GET /api/notes/{id}` | owner/editor/`notes:all` | Metadata and my role (`owner`, `editor`, or `admin` when access comes only from `notes:all`) |
@@ -429,7 +487,7 @@ flowchart LR
   ECS -. pulls image .-> ECR[ECR]
   ECS -. DB credentials .-> SM[Secrets Manager<br/>RDS-managed secret]
   ECS -. logs .-> CW[CloudWatch Logs]
-  ECS -->|SMTP 587 STARTTLS| SES[Amazon SES<br/>password reset email]
+  ECS -->|SMTP 587 STARTTLS| SES[Amazon SES<br/>verification + reset email]
   GH[GitHub Actions] -->|OIDC role: push image, redeploy| ECR
 ```
 
@@ -449,9 +507,10 @@ App → DB on 5432 only. RDS is not publicly accessible.
 | `MAX_EDITORS_PER_NOTE` | 10 | Distinct users connected to one note at once |
 | `AUTH_RATE_PER_MIN` | 10 | Login/register attempts per IP per minute |
 | `ALLOWED_ORIGINS` | none | Extra WebSocket origins (comma-separated host patterns) |
-| `ADMIN_EMAILS` | none | Comma-separated emails that become `admin` at startup or when they register (§6.1) |
+| `ADMIN_EMAILS` | none | Comma-separated emails whose account becomes `admin` once it **verifies** the email (§6.1, §6.3) |
 | `APP_BASE_URL` | `http://localhost:8080` | Public URL used in emailed links (must be absolute http/https) |
 | `PASSWORD_RESET_TTL_MINUTES` | 30 | Lifetime of a reset link |
+| `EMAIL_VERIFY_TTL_HOURS` | 24 | Lifetime of an email verification link |
 | `SMTP_HOST` | none | SMTP server. Unset means emails are **logged, not sent** (dev only) |
 | `SMTP_PORT` | 587 | 465 = implicit TLS; otherwise STARTTLS when offered |
 | `SMTP_USERNAME`, `SMTP_PASSWORD` | none | SMTP credentials (SES SMTP credentials on AWS) |
@@ -461,8 +520,8 @@ App → DB on 5432 only. RDS is not publicly accessible.
 
 | Layer | What | How |
 |---|---|---|
-| Unit | Hub ordering, the 10-user cap, compaction rules, kick, failed-write handling, 10 goroutines × 50 concurrent updates in identical order; the RBAC grants table. Password reset with fake store and sender: link, expiry, hashed storage, unknown emails, cooldown, weak passwords. Validators. Email building (encoding, header injection). `SMTPSender` against an in-process SMTP server | `go test -race ./...` |
-| End-to-end | Runs the **real browser sync code** (`collab.js` + Yjs) in Node against the running stack. Covers register, login, sharing and authorization; 10 live editors with the 11th refused; 400 concurrent inserts with none lost; concurrent inserts and deletes converging; revoking a live editor; persistence and compaction; delete. RBAC: default `std` type, admin bootstrap, an admin opening, editing and sharing an unshared note, the admin APIs refused to std and premium users, immediate type changes, lockout guards, deleting a user along with their notes. Accounts: case-insensitive username login, email not accepted as a login, duplicate username vs email, username format, collaborators never seeing emails. Forgot/reset through **Mailpit**: identical responses for unknown emails, the username reminder, cooldown, bad, weak and reused tokens, old sessions revoked | `./test/e2e/run.sh`, with the server started with `ADMIN_EMAILS=admin-e2e@example.com` |
+| Unit | Hub ordering, the 10-user cap, compaction rules, kick, failed-write handling, 10 goroutines × 50 concurrent updates in identical order; the RBAC grants table. Password reset with fake store and sender: link, expiry, hashed storage, unknown emails, cooldown, weak passwords. Email verification with fakes: hashed tokens, single use, cooldown, links bound to the email, a second account refused, admin only on verification. Validators. Email building (encoding, header injection). `SMTPSender` against an in-process SMTP server | `go test -race ./...` |
+| End-to-end | Runs the **real browser sync code** (`collab.js` + Yjs) in Node against the running stack. Covers register, login, sharing and authorization; 10 live editors with the 11th refused; 400 concurrent inserts with none lost; concurrent inserts and deletes converging; revoking a live editor; persistence and compaction; delete. RBAC: default `std` type, admin bootstrap, an admin opening, editing and sharing an unshared note, the admin APIs refused to std and premium users, immediate type changes, lockout guards, deleting a user along with their notes. Accounts: case-insensitive username login, email not accepted as a login, duplicate username, username format, collaborators never seeing emails. Email verification: a squatter and the owner both registering one email, only the owner verifying it, the squatter's link refused with 409, reset going only to the verified account, claiming the admin email granting nothing, resend cooldown, change email with password. Forgot/reset through **Mailpit**: identical responses for unknown emails, the username reminder, cooldown, bad, weak and reused tokens, old sessions revoked | `./test/e2e/run.sh`, with the server started with `ADMIN_EMAILS=admin-e2e@example.com` |
 | Unit (services) | `notes.Service` (manage rules, share normalisation, unshare kicks) and `admin.Service` (self-demotion and self-deletion guards, kicks on demotion and deletion) with fake stores; `auth.Accounts` registration and authentication; `apperr` kinds | `go test -race ./...` |
 | Browser | Real Chromium (Playwright) against the running stack. Covers registering through the form, creating a note with autosave, sharing by @username with emails hidden, live co-editing in two browsers with presence, forgot to reset to sign-in, no admin UI for std users, and the admin panel (emails visible to admins, notes search, opening any note). Fails on any console, page or CSP error | `./test/ui/run.sh` (runs in the Playwright Docker image) |
 | Load | §8.1 | `go run ./test/load` |
@@ -472,11 +531,11 @@ App → DB on 5432 only. RDS is not publicly accessible.
 
 * Plain text only. Rich text would be possible with `Y.XmlFragment` and an
   editor such as ProseMirror or Tiptap, but that needs a JS build step.
-* Emails aren't verified at registration. Someone could register with
-  another person's email. The real owner can't then register with it, but
-  "Forgot password" sends them the link and so gives them that account.
-  A verification email at sign-up is the next step. Sharing requires the
-  invitee to have registered already.
+* Sharing requires the invitee to have registered already (no email
+  invitations).
+* Unverified accounts can't recover a forgotten password. That is
+  deliberate, but an account whose owner never verified is lost if they
+  forget the password.
 * There is no version history UI. The update log is compacted away, so
   history would need periodic snapshot retention.
 * Rolling deploys cause a short reconnect window (§8.2).
@@ -503,10 +562,25 @@ App → DB on 5432 only. RDS is not publicly accessible.
 | 2026-12-10 | Code follows SOLID principles (rule in `CLAUDE.md`) | The user's request. New code (for example `auth.PasswordResetter`, `mail.Sender`, `api/account.go`) uses small interfaces, injected dependencies and single-purpose files |
 | 2026-12-10 | Refactor into handler, service and store layers, with typed `apperr` errors | Handlers had mixed HTTP, authorization rules and side effects (kicking sockets, audit). Services now own the rules and are unit-tested with fakes, and new transports or screens reuse them unchanged |
 | 2026-12-10 | Front end split into ES modules per screen, still without a build step | `app.js` had grown to 500 lines mixing routing, API calls and every view. Native modules keep the no-build, CSP-friendly setup |
+| 2026-12-10 | Email verification with uniqueness only among verified emails (a partial unique index); reset and admin rights require a verified email | Fixes email squatting without letting an unverified claim block the real owner. Conflicts surface only at verification, to the inbox owner, so registration doesn't reveal which emails exist |
+| 2026-12-10 | Changing email requires the current password | A stolen session alone shouldn't be able to redirect account recovery |
+| 2026-12-10 | Existing accounts aren't grandfathered as verified | Their emails were never proven and could have been squatted. Verifying is one click from the in-app prompt |
 | 2026-12-10 | Admin access to private notes is logged, not blocked | "Admin has all permissions" was the requirement; the audit log gives accountability |
 
 ## 13. Changelog
 
+* **2026-12-10.** Email verification (fixes "anyone can claim any email at
+  sign-up"):
+  * Migration `004`: `users.email_verified_at`, email unique only once
+    verified, and the `email_verifications` table.
+  * `auth.EmailVerifier`, plus `POST /api/auth/verify-email`,
+    `PUT /api/me/email` and `POST /api/me/email/verification`.
+  * Reset emails and `ADMIN_EMAILS` honour verified emails only.
+  * New `apperr.TooManyRequests` (429).
+  * UI: the sidebar verify prompt, the change-email dialog, the
+    `#/verify` screen, and "unverified" in the admin users list.
+  * Fixed the signed-in layout not filling the window height (`#app` had
+    no height).
 * **2026-12-10.** SOLID refactor (no behaviour change):
   * New service packages `internal/notes` and `internal/admin`, plus
     `internal/apperr` and `internal/audit`.

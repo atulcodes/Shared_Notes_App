@@ -8,9 +8,6 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// ErrResetTooSoon means a reset was requested for this user very recently.
-var ErrResetTooSoon = errors.New("password reset requested too recently")
-
 // resetCooldown limits reset emails per account (anti email-bombing).
 const resetCooldown = time.Minute
 
@@ -32,7 +29,7 @@ func (s *Store) CreatePasswordReset(ctx context.Context, userID int64, tokenHash
 		return err
 	}
 	if recent {
-		return ErrResetTooSoon
+		return ErrTooSoon
 	}
 	if _, err := tx.Exec(ctx, `DELETE FROM password_resets WHERE user_id=$1 AND used_at IS NULL`, userID); err != nil {
 		return err

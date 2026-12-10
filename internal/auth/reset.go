@@ -18,7 +18,7 @@ var ErrInvalidResetToken = apperr.New(apperr.Invalid, "this reset link is invali
 
 // ResetStore is the persistence PasswordResetter needs.
 type ResetStore interface {
-	UserByEmail(ctx context.Context, email string) (store.User, error)
+	UserByVerifiedEmail(ctx context.Context, email string) (store.User, error)
 	CreatePasswordReset(ctx context.Context, userID int64, tokenHash []byte, expires time.Time) error
 	ConsumePasswordReset(ctx context.Context, tokenHash []byte, newPasswordHash string) (store.User, error)
 }
@@ -52,11 +52,13 @@ func (p *PasswordResetter) now() time.Time {
 	return time.Now()
 }
 
-// RequestReset emails a reset link if an account uses this email. It returns
-// nil when there is no such account (or one was just sent), so callers
-// respond identically either way and don't reveal who is registered.
+// RequestReset emails a reset link to the account that verified this email.
+// Unverified claims are ignored, so typing someone else's address at sign-up
+// can't capture their reset emails. It returns nil when there is no such
+// account (or one was just sent), so callers respond identically either way
+// and don't reveal who is registered.
 func (p *PasswordResetter) RequestReset(ctx context.Context, email string) error {
-	u, err := p.Store.UserByEmail(ctx, NormalizeEmail(email))
+	u, err := p.Store.UserByVerifiedEmail(ctx, NormalizeEmail(email))
 	if errors.Is(err, store.ErrNotFound) {
 		return nil
 	}
@@ -68,7 +70,7 @@ func (p *PasswordResetter) RequestReset(ctx context.Context, email string) error
 		return err
 	}
 	err = p.Store.CreatePasswordReset(ctx, u.ID, hashToken(token), p.now().Add(p.TTL))
-	if errors.Is(err, store.ErrResetTooSoon) {
+	if errors.Is(err, store.ErrTooSoon) {
 		return nil
 	}
 	if err != nil {

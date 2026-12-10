@@ -14,13 +14,16 @@ type User struct {
 	Email    string        `json:"email"` // private: only shown to the user and to admins
 	Name     string        `json:"name"`
 	Type     rbac.UserType `json:"userType"`
+	// EmailVerified: the user proved they receive mail at Email. Only
+	// verified emails are unique, receive reset links or grant admin.
+	EmailVerified bool `json:"emailVerified"`
 }
 
 // userCols selects the columns scanned by scanUser, from a table aliased u.
-const userCols = `u.id, u.username, u.email, u.name, u.user_type`
+const userCols = `u.id, u.username, u.email, u.name, u.user_type, u.email_verified_at IS NOT NULL`
 
 func scanUser(row pgx.Row, u *User, extra ...any) error {
-	return row.Scan(append([]any{&u.ID, &u.Username, &u.Email, &u.Name, &u.Type}, extra...)...)
+	return row.Scan(append([]any{&u.ID, &u.Username, &u.Email, &u.Name, &u.Type, &u.EmailVerified}, extra...)...)
 }
 
 // Can reports whether the user's type grants the permission.
@@ -36,11 +39,8 @@ func (s *Store) CreateUser(ctx context.Context, n NewUser) (User, error) {
 	err := scanUser(s.pool.QueryRow(ctx, `
 		INSERT INTO users AS u (username, email, name, password_hash, user_type) VALUES ($1,$2,$3,$4,$5)
 		RETURNING `+userCols, n.Username, n.Email, n.Name, n.PasswordHash, n.Type), &u)
-	switch uniqueConstraint(err) {
-	case "users_username_key":
+	if uniqueConstraint(err) == "users_username_key" {
 		return User{}, ErrUsernameTaken
-	case "users_email_key":
-		return User{}, ErrEmailTaken
 	}
 	return u, err
 }
@@ -56,10 +56,12 @@ func (s *Store) UserByUsername(ctx context.Context, username string) (User, stri
 	return u, hash, err
 }
 
-// UserByEmail looks a user up by their (recovery) email.
-func (s *Store) UserByEmail(ctx context.Context, email string) (User, error) {
+// UserByVerifiedEmail returns the one account that verified this email.
+// Unverified claims to an email are ignored: anyone can type any address.
+func (s *Store) UserByVerifiedEmail(ctx context.Context, email string) (User, error) {
 	var u User
-	err := scanUser(s.pool.QueryRow(ctx, `SELECT `+userCols+` FROM users u WHERE u.email=$1`, email), &u)
+	err := scanUser(s.pool.QueryRow(ctx,
+		`SELECT `+userCols+` FROM users u WHERE u.email=$1 AND u.email_verified_at IS NOT NULL`, email), &u)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return User{}, ErrNotFound
 	}
@@ -74,4 +76,31 @@ func (s *Store) UserType(ctx context.Context, userID int64) (rbac.UserType, erro
 		return "", ErrNotFound
 	}
 	return t, err
+}
+
+// SetEmail changes the user's email. A different email starts unverified,
+// and links sent to the old one stop working.
+func (s *Store) SetEmail(ctx context.Context, userID int64, email string) (User, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return User{}, err
+	}
+	defer tx.Rollback(ctx)
+	var u User
+	err = scanUser(tx.QueryRow(ctx, `
+		UPDATE users AS u
+		SET email = $2,
+		    email_verified_at = CASE WHEN u.email = $2 THEN u.email_verified_at END
+		WHERE id = $1
+		RETURNING `+userCols, userID, email), &u)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return User{}, ErrNotFound
+	}
+	if err != nil {
+		return User{}, err
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM email_verifications WHERE user_id=$1 AND email <> $2`, userID, email); err != nil {
+		return User{}, err
+	}
+	return u, tx.Commit(ctx)
 }

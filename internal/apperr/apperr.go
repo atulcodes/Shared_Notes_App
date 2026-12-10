@@ -8,11 +8,12 @@ import "errors"
 type Kind int
 
 const (
-	Invalid      Kind = iota + 1 // bad input (400)
-	Unauthorized                 // not signed in / bad credentials (401)
-	Forbidden                    // signed in but not allowed (403)
-	NotFound                     // missing, or hidden from this user (404)
-	Conflict                     // clashes with existing state (409)
+	Invalid         Kind = iota + 1 // bad input (400)
+	Unauthorized                    // not signed in / bad credentials (401)
+	Forbidden                       // signed in but not allowed (403)
+	NotFound                        // missing, or hidden from this user (404)
+	Conflict                        // clashes with existing state (409)
+	TooManyRequests                 // retry later (429)
 )
 
 // Error is an error whose message is safe to show to users.

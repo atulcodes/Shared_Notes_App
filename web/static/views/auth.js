@@ -24,7 +24,7 @@ export const AUTH_MODES = {
   },
   forgot: {
     heading: "Forgot your password?",
-    sub: "Enter the email on your account. We'll send a link to set a new password, and remind you of your username.",
+    sub: "Enter your account's verified email. We'll send a link to set a new password, and remind you of your username.",
     fields: ["email"], submit: "Send reset link",
     switchText: "Remembered it?", switchLabel: "Sign in", switchTo: "login",
     send: (f) => api.account.forgotPassword(value(f, "email")),
@@ -35,6 +35,16 @@ export const AUTH_MODES = {
     fields: ["password"], submit: "Set password and sign in", newPassword: true, needsToken: true,
     switchText: "", switchLabel: "Back to sign in", switchTo: "login",
     send: (f, token) => api.account.resetPassword(token, value(f, "password")),
+  },
+  verify: {
+    heading: "Verify your email", sub: "Confirming the link from your email…",
+    fields: [], submit: "Verify email", needsToken: true, autoSubmit: true,
+    switchText: "", switchLabel: "Continue to Shared Notes", switchTo: "",
+    send: (f, token) => api.account.verifyEmail(token),
+    done: (res) => {
+      state.me = null; // refetch: emailVerified (and maybe permissions) changed
+      return res.message;
+    },
   },
 };
 
@@ -64,7 +74,11 @@ export function showAuth(mode, token = "") {
     r.submit.disabled = true;
     try {
       const res = await cfg.send(r.form, token);
-      if (cfg.done) return showMessage(r.notice, cfg.done(res));
+      if (cfg.done) {
+        showMessage(r.notice, cfg.done(res));
+        if (cfg.autoSubmit) r.submit.hidden = true; // one-shot links
+        return;
+      }
       state.me = res;
       navigate("#/");
     } catch (err) {
@@ -74,5 +88,6 @@ export function showAuth(mode, token = "") {
     }
   });
   app.replaceChildren(r.root);
-  r.form.elements[cfg.fields[0]].focus();
+  if (cfg.fields.length) r.form.elements[cfg.fields[0]].focus();
+  if (cfg.autoSubmit && !r.submit.disabled) r.form.requestSubmit();
 }

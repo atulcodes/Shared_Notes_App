@@ -15,8 +15,8 @@ conflict-free.
 
 ```sh
 ADMIN_EMAILS=you@example.com docker compose up --build
-# app:  http://localhost:8080  (register with email you@example.com to get the Admin panel)
-# mail: http://localhost:8025  (Mailpit inbox: password reset emails land here)
+# app:  http://localhost:8080  (register with you@example.com, then click the link in Mailpit to verify it: that makes you admin)
+# mail: http://localhost:8025  (Mailpit inbox: verification and password reset emails land here)
 ```
 
 Without Docker for the app (Postgres still required):

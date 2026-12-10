@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"net/http"
+	"time"
 
 	"github.com/atulcodes/Shared_Notes_App/internal/auth"
 	"github.com/atulcodes/Shared_Notes_App/internal/collab"
@@ -20,6 +21,13 @@ import (
 type Accounts interface {
 	Register(ctx context.Context, in auth.Registration) (store.User, error)
 	Authenticate(ctx context.Context, username, password string) (store.User, error)
+	ChangeEmail(ctx context.Context, u store.User, email, password string) (store.User, error)
+}
+
+// EmailVerification proves users own their email.
+type EmailVerification interface {
+	Send(ctx context.Context, u store.User) error
+	Verify(ctx context.Context, token string) (store.User, error)
 }
 
 // Sessions manages the session cookie.
@@ -76,6 +84,7 @@ type Server struct {
 	Accounts Accounts
 	Sessions Sessions
 	Resets   PasswordResets
+	Verifier EmailVerification
 	Notes    Notes
 	Admin    Admin
 	Live     Live
@@ -102,7 +111,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/auth/logout", s.logout)
 	mux.HandleFunc("POST /api/auth/forgot", s.limited(s.forgotPassword))
 	mux.HandleFunc("POST /api/auth/reset", s.limited(s.resetPassword))
+	mux.HandleFunc("POST /api/auth/verify-email", s.limited(s.verifyEmail))
 	mux.Handle("GET /api/me", s.requireUser(s.me))
+	mux.Handle("PUT /api/me/email", s.requireUser(s.changeEmail))
+	mux.Handle("POST /api/me/email/verification", s.requireUser(s.resendVerification))
 
 	mux.Handle("GET /api/notes", s.requireUser(s.listNotes))
 	mux.Handle("POST /api/notes", s.requireUser(s.createNote))
@@ -128,4 +140,17 @@ func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "openNotes": s.Live.ActiveHubs()})
+}
+
+// background runs fn after the response is written (for example sending
+// email), so SMTP latency and failures don't affect the request. Failures
+// are logged.
+func (s *Server) background(what string, fn func(ctx context.Context) error) {
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		if err := fn(ctx); err != nil {
+			s.Log.Error(what, "err", err)
+		}
+	}()
 }

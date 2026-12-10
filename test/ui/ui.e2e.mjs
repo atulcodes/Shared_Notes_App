@@ -83,6 +83,27 @@ await ada.page.waitForFunction(() => document.querySelector("textarea.body").val
 await ada.page.locator(".presence .avatar").first().waitFor(); // Ada sees Bob is here
 console.log("✓ live co-editing in two browsers, presence avatars");
 
+// ---- verify email from the sidebar prompt; change email in the dialog ----
+const bar = (u) => u.page.locator(".verify-bar");
+assert.match(await bar(bob).textContent(), new RegExp(bob.email.replace(/\./g, "\\.")), "unverified users are prompted");
+const verifyText = await latestEmailText(bob.email, /Verify your email/);
+const verifyLink = verifyText.match(/(http\S+#\/verify\?token=\S+)/)[1].replace(/^http:\/\/localhost:8080/, BASE);
+await bob.page.goto(verifyLink);
+await bob.page.locator(".notice", { hasText: "your email is verified" }).waitFor();
+await bob.page.getByRole("link", { name: "Continue to Shared Notes" }).click();
+await bob.page.locator(".sidebar").waitFor();
+assert.equal(await bar(bob).isVisible(), false, "prompt gone once verified");
+
+const adaNewEmail = `ada-new-${run}@example.com`;
+await ada.page.getByRole("button", { name: "Change email" }).click();
+await ada.page.getByLabel("New email").fill(adaNewEmail);
+await ada.page.getByLabel("Current password").fill(ada.password);
+await ada.page.getByRole("button", { name: "Save and send link" }).click();
+await bar(ada).locator(".verify-msg", { hasText: `We sent a verification link to ${adaNewEmail}` }).waitFor();
+assert.equal(await bar(ada).locator("strong").textContent(), adaNewEmail);
+await latestEmailText(adaNewEmail, /Verify your email/);
+console.log("✓ verify email via emailed link; change email re-sends verification");
+
 // ---- forgot / reset password ----
 await bob.page.getByRole("button", { name: "Sign out" }).click();
 await bob.page.getByRole("link", { name: "Forgot password?" }).click();
@@ -111,6 +132,10 @@ console.log("✓ admin link hidden for standard users");
 const adm = await newUser("admin");
 const creds = { username: "admin-e2e", password: "password123" };
 let res = await adm.page.request.post(`${BASE}/api/auth/register`, { data: { ...creds, email: "admin-e2e@example.com", name: "Admin" } });
+if (res.status() === 201) { // fresh database: admin rights come with verifying the email
+  const t = (await latestEmailText("admin-e2e@example.com", /Verify your email/)).match(/#\/verify\?token=(\S+)/)[1];
+  assert.ok((await adm.page.request.post(`${BASE}/api/auth/verify-email`, { data: { token: decodeURIComponent(t) } })).ok());
+}
 if (res.status() === 409) res = await adm.page.request.post(`${BASE}/api/auth/login`, { data: creds });
 assert.ok(res.ok(), `admin sign-in: ${res.status()}`);
 await adm.page.goto(`${BASE}/#/`);

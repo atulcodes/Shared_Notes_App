@@ -10,13 +10,15 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// PromoteAdmins makes the given (lower-case) emails admins; used to
-// bootstrap admins from configuration.
+// PromoteAdmins makes the accounts that verified one of the given
+// (lower-case) emails admins; used to bootstrap admins from configuration.
 func (s *Store) PromoteAdmins(ctx context.Context, emails []string) error {
 	if len(emails) == 0 {
 		return nil
 	}
-	_, err := s.pool.Exec(ctx, `UPDATE users SET user_type = $2 WHERE email = ANY($1::citext[]) AND user_type <> $2`,
+	_, err := s.pool.Exec(ctx, `
+		UPDATE users SET user_type = $2
+		WHERE email = ANY($1::citext[]) AND email_verified_at IS NOT NULL AND user_type <> $2`,
 		emails, rbac.Admin)
 	return err
 }

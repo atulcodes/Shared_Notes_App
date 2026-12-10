@@ -40,7 +40,7 @@ const TABS = {
     row: (u, act) => {
       const title = el("div", null, u.name);
       if (u.userType !== "std") title.append(el("span", `badge ${u.userType}`, typeLabel(u.userType)));
-      const sub = `@${u.username} · ${u.email} · joined ${timeAgo(u.createdAt)} · ${u.ownedNotes} owned · ${u.sharedWith} shared with them`;
+      const sub = `@${u.username} · ${u.email}${u.emailVerified ? "" : " (unverified)"} · joined ${timeAgo(u.createdAt)} · ${u.ownedNotes} owned · ${u.sharedWith} shared with them`;
       if (u.id === state.me.id) return row(avatar(u.name, u.id), title, sub, [el("span", "role", "You")]);
       return row(avatar(u.name, u.id), title, sub, [
         typeSelect(u, (sel) => act(async () => {

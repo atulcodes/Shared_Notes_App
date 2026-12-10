@@ -25,7 +25,7 @@ type fakeResetStore struct {
 	newHash  string
 }
 
-func (f *fakeResetStore) UserByEmail(_ context.Context, email string) (store.User, error) {
+func (f *fakeResetStore) UserByVerifiedEmail(_ context.Context, email string) (store.User, error) {
 	if u, ok := f.users[email]; ok {
 		return u, nil
 	}
@@ -34,7 +34,7 @@ func (f *fakeResetStore) UserByEmail(_ context.Context, email string) (store.Use
 
 func (f *fakeResetStore) CreatePasswordReset(_ context.Context, _ int64, h []byte, exp time.Time) error {
 	if f.tooSoon {
-		return store.ErrResetTooSoon
+		return store.ErrTooSoon
 	}
 	f.created = append(f.created, h)
 	f.expires = exp

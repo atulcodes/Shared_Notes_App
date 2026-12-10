@@ -368,8 +368,9 @@ Click **Create**.
 4. Click **Create**.
 
 > **Admin account.** Put the email you will register with in
-> `ADMIN_EMAILS`. Separate several with commas. That account becomes an
-> admin when it registers, or at the next deploy if it already exists. From
+> `ADMIN_EMAILS`. Separate several with commas. The account becomes an
+> admin when it **verifies** that email using the link sent at sign-up (so
+> SES must be working), or at the next deploy if it already has. From
 > the **Admin** page you can then make other users Admin, Premium or
 > Standard, so you don't need to edit the task definition for each one.
 
@@ -443,11 +444,14 @@ redeploys the service.
 2. Open the site and register **two** accounts, using a second browser or a
    private window for the second one. Accounts sign in with a **username**;
    the email is only for password recovery.
+   * Each registration sends a **Verify your email** message. Open the link
+     in the first account's email. Its sidebar prompt disappears, and if
+     that email is in `ADMIN_EMAILS`, the **Admin** link appears.
 3. With account A, create a note → **Share** → enter B's **username**.
 4. Open the same note as B and type in both windows. Text should appear in
    the other window within a fraction of a second, with avatars at the top
    right.
-5. Sign out, click **Forgot password?** and enter your email. The email
+5. Sign out, click **Forgot password?** and enter your (verified) email. The email
    should arrive within a minute. Its link lets you set a new password,
    and it also reminds you of your username. While SES is still in the
    sandbox, this works only for verified addresses.
@@ -491,9 +495,9 @@ region.
 | Logs repeat `another instance is serving; waiting…` | The deployment settings aren't min 0% / max 100% (Part 10 step 3). Fix them and redeploy |
 | ALB returns 502/503 | The target isn't healthy yet. Check the target group health and the task logs |
 | You sign in, then appear signed out immediately | `SECURE_COOKIES=true` while you're browsing over plain HTTP |
-| No **Admin** link in the sidebar | Your email isn't in `ADMIN_EMAILS` (it's case-insensitive and must match exactly), or the service hasn't been redeployed since you added it |
+| No **Admin** link in the sidebar | You haven't verified your email yet (use **Resend link** in the sidebar, then reload), your email isn't in `ADMIN_EMAILS` (it's case-insensitive and must match exactly), or the service hasn't been redeployed since you added it |
 | Live editing shows "Reconnecting…" forever | A proxy or firewall between you and the ALB is blocking WebSockets. Check the browser devtools Network → WS tab |
-| No reset email arrives | Look in the logs for `password reset request` errors. Common causes: SES is still in the **sandbox** (the recipient isn't verified), `MAIL_FROM` isn't a verified identity, wrong SMTP credentials (these are SES SMTP credentials, not IAM access keys), or `SMTP_HOST` is in a different region from the identity. The log line `SMTP_HOST not set` means emails are only being logged |
+| No reset or verification email arrives | Reset emails go only to **verified** emails. Look in the logs for `password reset request` or `verification email` errors. Common causes: SES is still in the **sandbox** (the recipient isn't verified), `MAIL_FROM` isn't a verified identity, wrong SMTP credentials (these are SES SMTP credentials, not IAM access keys), or `SMTP_HOST` is in a different region from the identity. The log line `SMTP_HOST not set` means emails are only being logged |
 | Reset link points to `localhost` | Set `APP_BASE_URL` in the task definition and redeploy |
 | GitHub deploy fails with `Not authorized to perform sts:AssumeRoleWithWebIdentity` | The role's trust policy repo/branch doesn't match `atulcodes/Shared_Notes_App` on `main` |
 

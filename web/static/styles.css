@@ -81,6 +81,13 @@ label input:focus, .search:focus, .share-form input:focus { border-color: var(--
 .tag { font-size: 11px; border: 1px solid var(--line); border-radius: 99px; padding: 0 6px; }
 .list-empty { color: var(--muted); font-size: 13px; padding: 10px; }
 .sidebar-foot { display: flex; align-items: center; gap: 8px; padding: 12px 14px; border-top: 1px solid var(--line); }
+.verify-bar { margin: 4px 14px 10px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; font-size: 13px; }
+.verify-bar p { margin: 0 0 8px; }
+.verify-bar strong { display: block; margin-top: 4px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.verify-actions { display: flex; gap: 4px; flex-wrap: wrap; }
+.verify-bar .verify-msg { margin: 8px 0 0; color: var(--muted); }
+.dialog-form { display: grid; gap: 14px; }
+.dialog-form p { margin: 0; }
 .me { flex: 1; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .main { min-width: 0; min-height: 0; }
