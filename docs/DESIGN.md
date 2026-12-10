@@ -569,6 +569,11 @@ App → DB on 5432 only. RDS is not publicly accessible.
 
 ## 13. Changelog
 
+* **2026-12-10.** UI: smoother save indicator (`views/save-status.js`).
+  While typing it shows one steady "Saving…" with a pulsing dot instead of
+  flipping to "Saved" several times a second. "Saved" (green dot) appears
+  half a second after edits settle. `collab.js` still reports every state;
+  the smoothing is presentation only.
 * **2026-12-10.** UI: warm colour scheme (sand sidebar, paper editor,
   terracotta accent, earthy avatar colours) in light and dark, plus accent
   focus rings and a card-style sign-in page. The editor is left-aligned.

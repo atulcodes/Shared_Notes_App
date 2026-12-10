@@ -7,6 +7,7 @@ import { navigate } from "/router.js";
 import { PERM, can, state } from "/state.js";
 import { removeListEntry, renderList, updateListEntry } from "/views/list.js";
 import { handleAuthError } from "/views/session.js";
+import { saveStatus } from "/views/save-status.js";
 import { openShare } from "/views/share.js";
 import { showInMain } from "/views/shell.js";
 
@@ -20,6 +21,8 @@ export async function openNote(id) {
   if (openNoteId() === id) return;
   closeOpenNote();
   const r = render("tpl-editor");
+  const setStatus = saveStatus(r.status);
+  setStatus("Connecting…");
   showInMain(r.root, { focused: true });
 
   let meta;
@@ -27,7 +30,7 @@ export async function openNote(id) {
     meta = await api.notes.get(id);
   } catch (err) {
     if (handleAuthError(err)) return;
-    r.status.textContent = "";
+    setStatus("");
     showMessage(r.banner, err.status === 404 ? "This note doesn't exist or you no longer have access." : err.message);
     return;
   }
@@ -52,7 +55,7 @@ export async function openNote(id) {
   });
 
   const session = new NoteSession(id, {
-    onStatus: (s) => (r.status.textContent = s),
+    onStatus: setStatus,
     onPresence: (users) => {
       const others = users.filter((u) => u.id !== state.me.id);
       r.presence.replaceChildren(...others.map((u) => avatar(u.name, u.id)));
@@ -64,7 +67,7 @@ export async function openNote(id) {
     },
     onFatal: (reason) => {
       r.title.disabled = r.body.disabled = true;
-      r.status.textContent = "Disconnected";
+      setStatus("Disconnected");
       showMessage(r.banner, reason);
     },
   });
