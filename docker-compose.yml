@@ -1,0 +1,31 @@
+# Local development / single-host deployment.
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: notes
+      POSTGRES_PASSWORD: notes
+      POSTGRES_DB: notes
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U notes"]
+      interval: 2s
+      retries: 30
+    ports:
+      - "5432:5432"
+
+  app:
+    build: .
+    environment:
+      DATABASE_URL: postgres://notes:notes@db:5432/notes?sslmode=disable
+      ADDR: ":8080"
+      AUTH_RATE_PER_MIN: ${AUTH_RATE_PER_MIN:-10}
+    ports:
+      - "8080:8080"
+    depends_on:
+      db:
+        condition: service_healthy
+
+volumes:
+  pgdata:
