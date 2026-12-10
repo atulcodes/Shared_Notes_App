@@ -107,11 +107,18 @@ export class NoteSession {
       if (typeof msg.canEdit === "boolean") this.setCanEdit(msg.canEdit);
       log.debug("synced", { note: this.noteId, seq: msg.seq, canEdit: this.canEdit });
       if (msg.seq > this.seenSeq) this.seenSeq = msg.seq;
-      // Send everything we have that the server lacks; this supersedes the queue.
-      const missing = Y.encodeStateAsUpdate(this.doc, Y.encodeStateVector(this.serverDoc));
+      // Send everything we have that the server lacks; this supersedes the
+      // queue. Only when something really is missing: encodeStateAsUpdate
+      // always carries the whole delete set (state vectors don't track
+      // deletions), so for any note that ever had text deleted it is never
+      // empty, and sending it would save the note just for being opened.
+      // Snapshots compare inserts and deletions both.
+      const differs = !Y.equalSnapshots(Y.snapshot(this.doc), Y.snapshot(this.serverDoc));
+      const missing = differs ? Y.encodeStateAsUpdate(this.doc, Y.encodeStateVector(this.serverDoc)) : null;
       this.serverDoc.destroy();
       this.serverDoc = null;
-      this.queue = this.canEdit && missing.length > 2 ? [missing] : [];
+      this.queue = this.canEdit && missing ? [missing] : [];
+      if (missing) log.info("sending edits the server missed", { note: this.noteId, bytes: missing.length });
       this.synced = true;
       this.flush();
       if (!this.everSynced) {

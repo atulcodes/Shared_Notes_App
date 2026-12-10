@@ -7,7 +7,7 @@
 | | |
 |---|---|
 | Status | v1 implemented |
-| Last updated | 2026-12-10 (short production trials: budget alert and full teardown) |
+| Last updated | 2026-12-10 (opening a note never saves it) |
 | Repo | https://github.com/atulcodes/Shared_Notes_App |
 
 ---
@@ -310,9 +310,15 @@ editors.
   edits sends a snapshot covering `seenSeq`.
 * **Reconnect and offline.** Edits made while disconnected stay in the Yjs
   document. On reconnect, the client mirrors the server's initial state
-  into a scratch document. At `synced` it sends
-  `encodeStateAsUpdate(doc, stateVector(serverMirror))`, which is exactly
-  what the server is missing. Backoff is 0.5 s doubling to 10 s, with jitter.
+  into a scratch document. At `synced`, **only if the two differ**
+  (`Y.equalSnapshots` on `Y.snapshot` of each, which compares inserts and
+  deletions), it sends `encodeStateAsUpdate(doc, stateVector(serverMirror))`,
+  which is exactly what the server is missing. The check matters:
+  `encodeStateAsUpdate` always includes the whole delete set, so without it
+  every note that ever had text deleted was re-sent, and saved (new
+  `updated_at` / `updated_by`), just by being opened. **Opening a note never
+  saves it**; the UI test checks this. Backoff is 0.5 s doubling to 10 s,
+  with jitter.
 * Textarea binding: diffs the common prefix and suffix into Y.Text
   operations, and maps the caret through remote deltas. Ctrl/⌘-Z uses
   `Y.UndoManager`, so you undo only your own edits.
@@ -832,6 +838,7 @@ production they are JSON lines on stdout, collected by CloudWatch Logs.
 | 2026-12-10 | Admin access to private notes is logged, not blocked | "Admin has all permissions" was the requirement; the audit log gives accountability |
 | 2026-12-10 | Live username availability checked by the server, not by rules copied into the browser | One source of truth for the format and messages; the form just debounces and displays. Suggestions are checked in the same query, so every one offered is free |
 | 2026-12-10 | Availability check allowed despite revealing that a username exists | Usernames are already public: sharing is by username and registering a taken one says so. The separate rate limit keeps it from being a fast enumeration tool |
+| 2026-12-10 | Send the reconnect "missing" update only when the local and server snapshots differ | A size check (`> 2 bytes`) can't tell "nothing missing" from "only deletions": the delete set is always included. Comparing snapshots is exact and cheap, and keeps offline edits (including offline deletions) syncing |
 | 2026-12-10 | A budget alert is the first setup step, and teardown is a complete, ordered checklist with a final check of the bill | The user wanted to run production for 7 days. The ALB, its public IPs and RDS keep billing while the app is stopped, RDS can only be paused for 7 days, and snapshots, secrets and the hosted zone linger after a partial teardown |
 | 2026-12-10 | Store the last editor as `notes.updated_by`, beside `updated_at` | The user wanted "edited by whom" on shared notes, without denormalising. It's one fact the server can't derive (updates carry no author and are compacted away); names come from `users` by join. `NULL` for history rather than guessing the owner |
 | 2026-12-10 | Announce the editor with an `edited` frame only when it changes, instead of an author field on every update | Keeps the binary update frame and its hot path unchanged, and costs one small frame per change of typist rather than per keystroke batch |
@@ -849,6 +856,11 @@ production they are JSON lines on stdout, collected by CloudWatch Logs.
 
 ## 13. Changelog
 
+* **2026-12-10.** Fix: opening a note (from the sidebar, a link or a
+  reload) no longer saves it. On connect the client re-sent the note's
+  delete set as an edit whenever text had ever been deleted, which moved
+  "Edited" to "just now" and named the viewer as the editor. It now sends
+  only real missing edits (§5.3). Offline edits still sync.
 * **2026-12-10.** Short production trials: DEPLOY_AWS.md gains Part 0b
   (budget alert, first), short-trial tips and costs (about $14–18 for 7
   days), and a complete teardown checklist (including Secrets Manager,

@@ -148,6 +148,31 @@ await ada.page.locator(".status", { hasText: "Saved" }).waitFor();
 await ada.page.locator(".note-item.active .t", { hasText: "Engine plans" }).waitFor(); // debounced refresh
 console.log("✓ create note, autosave, sidebar updates");
 
+// ---- opening a note never saves it (even one with deleted text) ----
+{
+  const page = ada.page;
+  const body = page.getByLabel("Note", { exact: true });
+  await body.press("End");
+  await page.keyboard.type(" x");
+  await page.keyboard.press("Backspace"); // a deletion: the case that used to re-save on open
+  await page.keyboard.press("Backspace");
+  await page.locator(".status", { hasText: "Saved" }).waitFor();
+  await page.waitForTimeout(3000); // past the 2.5 s compaction
+  const id = page.url().split("#/n/")[1];
+  const edited = async () => (await (await page.request.get(`${BASE}/api/notes/${id}`)).json()).updatedAt;
+  const before = await edited();
+  await page.reload(); // opens it again from the URL
+  await page.locator(".status", { hasText: "Saved" }).waitFor();
+  await page.waitForTimeout(1500);
+  assert.equal(await edited(), before, "reopening a note doesn't change it");
+  await page.goto(`${BASE}/#/`);
+  await page.locator(".note-item", { hasText: "Engine plans" }).click(); // and from the sidebar
+  await page.locator(".status", { hasText: "Saved" }).waitFor();
+  await page.waitForTimeout(1500);
+  assert.equal(await edited(), before, "opening it from the sidebar doesn't change it");
+}
+console.log("✓ opening a note (reload or sidebar) doesn't count as an edit");
+
 // ---- resizable sidebar: drag, keyboard, double-click reset, remembered ----
 {
   const page = ada.page;
