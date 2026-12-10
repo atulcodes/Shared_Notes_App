@@ -1,1 +1,2 @@
 ecr uri: 446481502404.dkr.ecr.ap-south-1.amazonaws.com/shared-notes
+role arn: arn:aws:iam::446481502404:role/shared-notes-github-deploy

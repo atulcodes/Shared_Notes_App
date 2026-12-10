@@ -657,7 +657,9 @@ git push origin v1.4.0`) and pick it under **Use workflow from**.
 
 **To roll back:** **Run workflow** again with the **commit** field set to
 the commit that was live before (the previous run's summary shows it, and
-`/healthz` shows what's live now). The image is already in ECR, so it
+`/healthz` shows what's live now). The full ID or a short one (`70b3a59`)
+both work, as long as the commit is in the history of the branch or tag
+picked under **Use workflow from** (normally `main`). The image is already in ECR, so it
 deploys in a couple of minutes.
 
 > **Rollbacks across database changes.** The app migrates the database
@@ -775,6 +777,7 @@ them: an RDS snapshot (about $2/month for 20 GB) and the hosted zone
 | A user reports an error | Ask for the `X-Request-Id` of the failing request (browser devtools → Network → the request → Response headers), then run the "Everything that happened in one request" query from Part 6 |
 | Reset link points to `localhost` | Set `APP_BASE_URL` in the task definition and redeploy |
 | GitHub deploy fails with `Not authorized to perform sts:AssumeRoleWithWebIdentity` | The role's trust policy `sub` must be `repo:atulcodes/Shared_Notes_App:environment:production` (Part 2b step 5), and the job must run in the `production` environment |
+| Deploy fails at "Check out" with "isn't in the history of" | The rollback commit isn't on the branch or tag picked under **Use workflow from**. Pick the one that contains it |
 | Deploy stops at "CI has not passed" | The commit hasn't got a green **ci** run. Push it to `main` (or open a PR), wait for CI, then run the deploy again |
 | Deploy can't be started from a branch | The `production` environment only allows `main` and `v*` tags (Part 2c). Merge to `main` first |
 | Deploy fails at "Deploy to ECS" with `AccessDenied` on `RegisterTaskDefinition` or `iam:PassRole` | The deploy role's inline policy is missing the last two statements of Part 2b |

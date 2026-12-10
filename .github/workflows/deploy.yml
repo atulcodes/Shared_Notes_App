@@ -14,7 +14,7 @@ on:
   workflow_dispatch:
     inputs:
       commit:
-        description: "Commit to deploy (leave empty for the tip of the branch/tag above). Use an older one to roll back."
+        description: "Commit to deploy (leave empty for the tip of the branch/tag above). Use an older one, from that branch's history, to roll back."
         required: false
         default: ""
 
@@ -34,9 +34,25 @@ jobs:
       name: production
       url: ${{ vars.APP_URL }}
     steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ inputs.commit || github.ref }}
+      # actions/checkout can't fetch from a SHA-256 repository (it creates a
+      # SHA-1 one: "mismatched algorithms"), so check out with plain git.
+      # The branch or tag's history is fetched (without file contents) so a
+      # rollback commit can be given by its full or short ID.
+      - name: Check out (SHA-256 repository)
+        env:
+          TOKEN: ${{ github.token }}
+          COMMIT: ${{ inputs.commit }}
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)"
+          git -c http.extraheader="$auth" fetch -q --no-tags --filter=blob:none origin "$GITHUB_REF"
+          # checkout downloads the files it needs, so it needs the token too
+          git -c http.extraheader="$auth" checkout -q --detach \
+            "$(git rev-parse --verify --quiet "${COMMIT:-FETCH_HEAD}^{commit}")" || {
+            echo "::error::Commit '$COMMIT' isn't in the history of $GITHUB_REF_NAME. Pick the branch or tag that contains it."
+            exit 1
+          }
 
       - name: Resolve version
         id: v

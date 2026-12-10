@@ -7,7 +7,7 @@
 | | |
 |---|---|
 | Status | v1 implemented |
-| Last updated | 2026-12-10 (AWS guide: every placeholder explained) |
+| Last updated | 2026-12-10 (CI and deploy check out SHA-256 with plain git) |
 | Repo | https://github.com/atulcodes/Shared_Notes_App |
 
 ---
@@ -682,14 +682,18 @@ DEPLOY_AWS.md Parts 2c and 10):
 
 1. Runs only on demand (`workflow_dispatch`), in the GitHub Environment
    `production`, from `main` or a `v*` tag. One deploy at a time.
-2. Refuses a commit whose CI run (`ci.yml`) hasn't passed.
-3. Builds the image with `VERSION=<SHA>` baked in and pushes `:<SHA>` to
+2. Checks out with plain `git` in SHA-256 format (`actions/checkout` only
+   makes SHA-1 repositories). It fetches the branch or tag's history
+   without file contents, so a rollback commit can be given by a full or
+   short ID, but must be in that history.
+3. Refuses a commit whose CI run (`ci.yml`) hasn't passed.
+4. Builds the image with `VERSION=<SHA>` baked in and pushes `:<SHA>` to
    ECR, or reuses it if that tag already exists.
-4. Copies the service's current task definition, swaps in the new image,
+5. Copies the service's current task definition, swaps in the new image,
    registers a new revision and points the service at it. ECS rolls it out
    (with the deployment circuit breaker rolling back a failing task) and the
    workflow waits for the service to be stable.
-5. Polls `APP_URL/healthz` until it reports the new `version`, so a green
+6. Polls `APP_URL/healthz` until it reports the new `version`, so a green
    run means the new code is serving.
 
 **Short trials and cost safety.** Production can run for just a few days:
@@ -790,7 +794,7 @@ production they are JSON lines on stdout, collected by CloudWatch Logs.
 | Unit (services) | `notes.Service` (manage rules, share normalisation and roles, `CanEdit`, role changes applied live, unshare kicks) and `admin.Service` (self-demotion and self-deletion guards, kicks on demotion and deletion) with fake stores; `auth.Accounts` registration and authentication; `apperr` kinds | `go test -race ./...` |
 | Browser | Real Chromium (Playwright) against the running stack. Covers registering through the form, sign-in refused until activation and the resend button, activating from the email, creating a note with autosave, sharing by @username as **Can view** (read-only editor updating live) with emails hidden, switching to **Can edit** with the open editor unlocking, live co-editing in two browsers with presence, changing email through the confirmation link, forgot to reset to sign-in, no admin UI for std users, and the admin panel (emails visible to admins, notes search, opening any note). Fails on any console, page or CSP error | `./test/ui/run.sh` (runs in the Playwright Docker image) |
 | Load | §8.1 (accounts activated through Mailpit) | `go run ./test/load` |
-| CI | Unit and e2e on every push and PR | `.github/workflows/ci.yml` |
+| CI | Unit and e2e on every push and PR. Both workflows check out with plain `git` (`init --object-format=sha256`), because `actions/checkout` can't fetch a SHA-256 repository | `.github/workflows/ci.yml` |
 
 ## 11. Known limitations and future work
 
@@ -866,8 +870,15 @@ production they are JSON lines on stdout, collected by CloudWatch Logs.
 | 2026-12-10 | Version baked in at build (`-ldflags -X main.version`) and reported by `/healthz` | Lets the workflow prove the new code is live, and lets anyone check what production runs |
 | 2026-12-10 | Region `ap-south-1` (Mumbai) and a Route 53 domain | Lowest latency for users across India; Route 53 Alias records and ACM DNS validation work without extra steps |
 | 2026-12-10 | Landing on `#/` opens the latest note, or creates one empty note when there are none | An empty screen asked the user to pick or create before doing anything. Creating at most one note keeps it cheap: the new note is then the latest, so later landings reuse it instead of piling up empty notes |
+| 2026-12-10 | Check out with plain `git` in the workflows, not `actions/checkout` | `actions/checkout` always creates a SHA-1 repository and can't fetch from a SHA-256 one. A few `git` commands do it, with the job token passed as a one-off header so it isn't stored in `.git/config` |
 
 ## 13. Changelog
+
+* **2026-12-10.** Fix: CI and the deploy workflow failed at checkout on
+  every run ("mismatched algorithms: client sha1; server sha256"), because
+  `actions/checkout` can't fetch this SHA-256 repository. Both now check
+  out with plain `git init --object-format=sha256` + `fetch` (§9, §10).
+  Rollback commits can be given by short ID.
 
 * **2026-12-10.** Docs: `DEPLOY_AWS.md` now explains placeholders up
   front and, at every step with any, lists each one, how many times it
