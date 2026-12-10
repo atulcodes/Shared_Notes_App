@@ -285,7 +285,8 @@ Click **Create**.
         { "name": "DB_SSLMODE", "value": "require" },
         { "name": "TRUST_PROXY", "value": "true" },
         { "name": "SECURE_COOKIES", "value": "true" },
-        { "name": "MAX_EDITORS_PER_NOTE", "value": "10" }
+        { "name": "MAX_EDITORS_PER_NOTE", "value": "10" },
+        { "name": "ADMIN_EMAILS", "value": "<YOUR_EMAIL>" }
       ],
       "secrets": [
         { "name": "DB_USER", "valueFrom": "<SECRET_ARN>:username::" },
@@ -306,6 +307,12 @@ Click **Create**.
 ```
 
 4. Click **Create**.
+
+> **Admin account.** Put the email you will register with in
+> `ADMIN_EMAILS`. Separate several with commas. That account becomes an
+> admin when it registers, or at the next deploy if it already exists. From
+> the **Admin** page you can then make other users Admin, Premium or
+> Standard, so you don't need to edit the task definition for each one.
 
 > The app creates its tables automatically on first start (embedded
 > migrations), so you don't need to run any SQL by hand.
@@ -419,6 +426,7 @@ region.
 | Logs repeat `another instance is serving; waiting…` | The deployment settings aren't min 0% / max 100% (Part 10 step 3). Fix them and redeploy |
 | ALB returns 502/503 | The target isn't healthy yet. Check the target group health and the task logs |
 | You sign in, then appear signed out immediately | `SECURE_COOKIES=true` while you're browsing over plain HTTP |
+| No **Admin** link in the sidebar | Your email isn't in `ADMIN_EMAILS` (it's case-insensitive and must match exactly), or the service hasn't been redeployed since you added it |
 | Live editing shows "Reconnecting…" forever | A proxy or firewall between you and the ALB is blocking WebSockets. Check the browser devtools Network → WS tab |
 | GitHub deploy fails with `Not authorized to perform sts:AssumeRoleWithWebIdentity` | The role's trust policy repo/branch doesn't match `atulcodes/Shared_Notes_App` on `main` |
 

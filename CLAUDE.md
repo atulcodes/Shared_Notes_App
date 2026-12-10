@@ -53,5 +53,10 @@ How to update it:
   compaction guarantees in `internal/collab/hub.go` (DESIGN.md §5.4).
 - One serving instance at a time is a deliberate invariant (DESIGN.md §8.2).
   Don't scale the ECS service above 1 without redesigning it.
-- End-to-end check after collaboration changes: `./test/e2e/run.sh`,
-  against `AUTH_RATE_PER_MIN=1000 docker compose up -d --build`.
+- Authorization: gate features on **permissions** (`internal/rbac`,
+  `u.Can(...)`, `requirePermission(...)`, and `can(...)` in `app.js`), never
+  on user-type names. Add new permissions to the grants table (DESIGN.md
+  §6.1).
+- End-to-end check after collaboration or permission changes:
+  `./test/e2e/run.sh`, against
+  `AUTH_RATE_PER_MIN=1000 ADMIN_EMAILS=admin-e2e@example.com docker compose up -d --build`.

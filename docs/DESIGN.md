@@ -24,6 +24,8 @@
 | R6 | Withstand 1K DAU | One small instance handles ~1,000 writes/s at p99 112 ms (load test, §8), far above 1K DAU |
 | R7 | Crisp, uncluttered UI | Two-pane layout (note list + editor), no toolbars or formatting chrome, light/dark, mobile-friendly |
 | R8 | Monolith, containerised, deployable to AWS | One Go binary serves the API, the WebSocket and the embedded web UI; a 13 MB distroless image; ECS Fargate + RDS (§9) |
+| R9 | An admin with every permission | `admin` user type: open, edit, share or delete any note, manage users; an admin panel in the UI (§6.1) |
+| R10 | Room for role-based features (e.g. premium) | Every user has a `user_type` (`admin`/`std`/`premium`), and code checks **permissions** granted per type (§6.1) |
 
 **Non-goals (v1):** rich text formatting, read-only sharing, public links,
 email verification and password reset, note history UI, multi-region.
@@ -90,7 +92,7 @@ flowchart LR
 ## 4. Data model
 
 ```
-users(id, email CITEXT UNIQUE, name, password_hash, created_at)
+users(id, email CITEXT UNIQUE, name, password_hash, user_type ∈ {admin, std, premium} DEFAULT std, created_at)
 sessions(token_hash PK, user_id → users, expires_at)
 notes(id UUID, owner_id → users, title, content, ydoc BYTEA, snapshot_seq, created_at, updated_at)
 note_access(note_id → notes, user_id → users, role ∈ {owner, editor}, PK(note_id,user_id))
@@ -196,11 +198,14 @@ server has not issued (`S > lastSeq`) is rejected. This argument assumes a
   which is never granted). The WebSocket handshake checks `Origin` against
   `Host` (plus `ALLOWED_ORIGINS`).
 * **Authorization.** Every note endpoint and the WebSocket check
-  `note_access`. Notes you can't access return **404**, not 403, so their
-  existence isn't leaked. Only the owner can share, remove others or delete.
-  An editor can leave.
-* **Revocation is immediate.** Removing a collaborator or deleting a note
-  kicks the affected sockets (close `4003`).
+  `note_access`, or the `notes:all` permission (§6.1). Notes you can't
+  access return **404**, not 403, so their existence isn't leaked. Only the
+  owner (or an admin) can share, remove others or delete. An editor can
+  leave.
+* **Revocation is immediate.** Removing a collaborator, deleting a note,
+  demoting an admin or deleting a user kicks the affected sockets (close
+  `4003`). The user type is read from the DB on every request, so type
+  changes apply on the next request with no re-login.
 * **Headers.** A strict CSP (`default-src 'self'`, no inline script or
   style), `X-Frame-Options: DENY`, `nosniff` and `Referrer-Policy`.
 * **Input limits.** JSON bodies are capped at 64 KiB, WebSocket messages at
@@ -210,6 +215,41 @@ server has not issued (`S > lastSeq`) is rejected. This argument assumes a
   accepted in v1 because editors are trusted by the owner. Note history
   (§11) would be the remedy.
 
+### 6.1 User types and RBAC
+
+Each user has a `user_type`, and each type grants a set of **permissions**.
+The grants are defined in one table in code (`internal/rbac`). Both server
+and client check permissions, never type names, so a feature can be moved
+between tiers by editing that table alone.
+
+| Permission | What it allows | std | premium | admin |
+|---|---|:-:|:-:|:-:|
+| *(baseline)* | Create notes; edit, share and delete your own; edit notes shared with you | ✓ | ✓ | ✓ |
+| `notes:all` | Open, edit, share, unshare and delete **any** note | | | ✓ |
+| `users:manage` | Admin panel: list all users and notes, change user types, delete users | | | ✓ |
+
+* `premium` currently has the same abilities as `std`. It exists so that
+  premium features can be gated by adding a permission and granting it to
+  `premium`.
+* New users get `std`. The **first admins come from `ADMIN_EMAILS`**: those
+  accounts are promoted at startup, or made admin when they register. After
+  that, admins change types in the admin panel (`PATCH
+  /api/admin/users/{id}`).
+* **Lockout guards.** An admin can't remove their own admin rights or
+  delete their own account through the API, so at least one admin always
+  remains.
+* **Audit.** Admin and destructive actions are written to the structured
+  log as `msg=audit` with the actor, action and target:
+  * `set_user_type`, `delete_user`
+  * `delete_note`, `share_note`, `unshare_note`
+* **Adding a permission:**
+  1. Add a constant in `internal/rbac`.
+  2. Grant it in `grants`.
+  3. Check it with `u.Can(...)` or `requirePermission(...)` on the server,
+     and `can(...)` in `app.js`. The client gets the list from `/api/me`.
+* **Adding a type:** a constant plus a `grants` entry, and a migration that
+  widens the `users_user_type_check` constraint.
+
 ## 7. HTTP API
 
 | Method & path | Who | Purpose |
@@ -217,15 +257,19 @@ server has not issued (`S > lastSeq`) is rejected. This argument assumes a
 | `POST /api/auth/register` `{email,name,password}` | public | Create an account and sign in |
 | `POST /api/auth/login` `{email,password}` | public | Sign in |
 | `POST /api/auth/logout` | any | End the session |
-| `GET /api/me` | user | Current user |
+| `GET /api/me` | user | Current user: `{id,email,name,userType,permissions[]}` (login and register return the same) |
 | `GET /api/notes` | user | Notes I own or that are shared with me (title, preview, role) |
 | `POST /api/notes` | user | Create a note → `{id}` |
-| `GET /api/notes/{id}` | owner/editor | Metadata and my role |
-| `DELETE /api/notes/{id}` | owner | Delete the note for everyone |
-| `GET /api/notes/{id}/collaborators` | owner/editor | List the people with access |
-| `POST /api/notes/{id}/collaborators` `{email}` | owner | Share with a registered user |
-| `DELETE /api/notes/{id}/collaborators/{userId}` | owner, or self | Remove someone, or leave |
-| `GET /api/notes/{id}/ws` | owner/editor | Live editing (§5) |
+| `GET /api/notes/{id}` | owner/editor/`notes:all` | Metadata and my role (`owner`, `editor`, or `admin` when access comes only from `notes:all`) |
+| `DELETE /api/notes/{id}` | owner/`notes:all` | Delete the note for everyone |
+| `GET /api/notes/{id}/collaborators` | owner/editor/`notes:all` | List the people with access |
+| `POST /api/notes/{id}/collaborators` `{email}` | owner/`notes:all` | Share with a registered user |
+| `DELETE /api/notes/{id}/collaborators/{userId}` | owner/`notes:all`, or self | Remove someone, or leave |
+| `GET /api/notes/{id}/ws` | owner/editor/`notes:all` | Live editing (§5) |
+| `GET /api/admin/users?q=` | `users:manage` | All users (up to 500) with type and note counts; searches name and email |
+| `PATCH /api/admin/users/{userId}` `{userType}` | `users:manage` | Change a user's type (not your own admin rights) |
+| `DELETE /api/admin/users/{userId}` | `users:manage` | Delete a user and every note they own (not yourself) |
+| `GET /api/admin/notes?q=` | `users:manage` | All notes (up to 500); searches title, owner name and email |
 | `GET /healthz` | public | Liveness plus a DB ping (used by the ALB) |
 
 Errors use the shape `{"error":"human readable message"}`.
@@ -315,13 +359,14 @@ App → DB on 5432 only. RDS is not publicly accessible.
 | `MAX_EDITORS_PER_NOTE` | 10 | Distinct users connected to one note at once |
 | `AUTH_RATE_PER_MIN` | 10 | Login/register attempts per IP per minute |
 | `ALLOWED_ORIGINS` | none | Extra WebSocket origins (comma-separated host patterns) |
+| `ADMIN_EMAILS` | none | Comma-separated emails that become `admin` at startup or when they register (§6.1) |
 
 ## 10. Testing
 
 | Layer | What | How |
 |---|---|---|
-| Unit | Hub ordering, the 10-user cap, compaction rules, kick, failed-write handling, 10 goroutines × 50 concurrent updates in identical order | `go test -race ./...` |
-| End-to-end | Runs the **real browser sync code** (`collab.js` + Yjs) in Node against the running stack. Covers register, login, sharing and authorization; 10 live editors with the 11th refused; 400 concurrent inserts with none lost; concurrent inserts and deletes converging; revoking a live editor; persistence and compaction; delete | `./test/e2e/run.sh` |
+| Unit | Hub ordering, the 10-user cap, compaction rules, kick, failed-write handling, 10 goroutines × 50 concurrent updates in identical order; the RBAC grants table | `go test -race ./...` |
+| End-to-end | Runs the **real browser sync code** (`collab.js` + Yjs) in Node against the running stack. Covers register, login, sharing and authorization; 10 live editors with the 11th refused; 400 concurrent inserts with none lost; concurrent inserts and deletes converging; revoking a live editor; persistence and compaction; delete. RBAC: default `std` type, admin bootstrap, an admin opening, editing and sharing an unshared note, the admin APIs refused to std and premium users, immediate type changes, lockout guards, deleting a user along with their notes | `./test/e2e/run.sh`, with the server started with `ADMIN_EMAILS=admin-e2e@example.com` |
 | Load | §8.1 | `go run ./test/load` |
 | CI | Unit and e2e on every push and PR | `.github/workflows/ci.yml` |
 
@@ -348,9 +393,21 @@ App → DB on 5432 only. RDS is not publicly accessible.
 | 2026-12-10 | Opaque DB-backed session tokens over JWTs | Instant revocation and logout; no key management |
 | 2026-12-10 | Single serving instance enforced by an advisory lock | Correctness of in-memory hubs; capacity is ample for 1K DAU |
 | 2026-12-10 | AWS: ECS Fargate + ALB + RDS, set up via a console runbook, with GitHub OIDC for CD | User wants AWS and console steps; no servers to manage; no static keys |
+| 2026-12-10 | `users.user_type` (`admin`/`std`/`premium`) with permissions per type in code, instead of an `is_admin` flag | The user's request: leaves room for RBAC on future features (for example premium). Permission checks rather than type checks keep tier changes to one table |
+| 2026-12-10 | Grants live in Go code, not in DB tables | Permissions are tied to code paths anyway; versioned and reviewed with the code; no extra queries per request. Moving them to tables is an option if non-engineers need to edit them |
+| 2026-12-10 | Admins bootstrapped from `ADMIN_EMAILS` | No chicken-and-egg problem with the first admin, and no special CLI or SQL step on AWS |
+| 2026-12-10 | Admin access to private notes is logged, not blocked | "Admin has all permissions" was the requirement; the audit log gives accountability |
 
 ## 13. Changelog
 
+* **2026-12-10.** Admin and RBAC:
+  * `user_type` column (migration `002_user_type.sql`) and `internal/rbac`
+    with the `notes:all` and `users:manage` permissions.
+  * Admin API and admin panel: users and notes tabs, a type dropdown, and
+    deletion.
+  * `ADMIN_EMAILS` bootstrap.
+  * Audit logging.
+  * `/api/me` returns `userType` and `permissions`.
 * **2026-12-10.** v1:
   * Auth, notes, sharing.
   * Real-time collaboration (Yjs over WebSocket) with a 10-editor cap.

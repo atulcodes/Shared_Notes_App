@@ -13,8 +13,8 @@ conflict-free.
 ## Run locally
 
 ```sh
-docker compose up --build
-# open http://localhost:8080
+ADMIN_EMAILS=you@example.com docker compose up --build
+# open http://localhost:8080 and register as you@example.com to get the Admin panel
 ```
 
 Without Docker for the app (Postgres still required):
@@ -28,7 +28,7 @@ go run ./cmd/server
 
 ```sh
 go test -race ./...                                    # unit tests
-AUTH_RATE_PER_MIN=1000 docker compose up -d --build    # start the stack
+AUTH_RATE_PER_MIN=1000 ADMIN_EMAILS=admin-e2e@example.com docker compose up -d --build   # start the stack
 ./test/e2e/run.sh                                      # end-to-end: 10 live editors, sharing, revocation, persistence
 go run ./test/load -notes 20 -editors 10 -dur 30s      # load test
 ```
@@ -48,6 +48,7 @@ internal/api      REST + WebSocket handlers, middleware, rate limiting
 internal/collab   per-note collaboration hubs (ordering, fan-out, compaction)
 internal/store    PostgreSQL access
 internal/auth     passwords, sessions
+internal/rbac     user types (admin/std/premium) and their permissions
 migrations        embedded SQL migrations
 web/static        UI (app.js, collab.js, styles.css, vendored Yjs)
 test/e2e, test/load
