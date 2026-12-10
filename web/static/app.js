@@ -7,7 +7,7 @@ import { PERM, can, state } from "/state.js";
 import { showAdmin } from "/views/admin.js";
 import { AUTH_MODES, showAuth } from "/views/auth.js";
 import { openNote } from "/views/editor.js";
-import { showEmpty, showShell } from "/views/shell.js";
+import { openLatestNote, showShell } from "/views/shell.js";
 
 async function route() {
   const hash = currentHash();
@@ -33,7 +33,7 @@ async function route() {
   const note = hash.match(/^\/n\/([0-9a-f-]{36})$/);
   if (note) openNote(note[1]);
   else if (hash === "/admin" && can(PERM.MANAGE_USERS)) showAdmin();
-  else showEmpty();
+  else openLatestNote();
 }
 
 onNavigate(route);

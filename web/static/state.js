@@ -3,6 +3,7 @@
 export const state = {
   me: null, // signed-in user from /api/me (with permissions), or null
   notes: [], // sidebar list
+  notesLoaded: null, // promise of the first list load, set by the shell
   filter: "", // sidebar search
   shell: null, // refs of the signed-in layout, when shown
 };

@@ -29,6 +29,9 @@ export function renderList() {
   list.replaceChildren(...shown.map((n) => {
     const a = el("a", "note-item" + (n.id === active ? " active" : ""));
     a.href = `#/n/${n.id}`;
+    // The open note is hidden behind the list on small screens after "←":
+    // its hash doesn't change, so show it again directly.
+    if (n.id === active) a.addEventListener("click", () => state.shell.root.classList.add("has-note"));
     a.append(el("div", "t", n.title || "Untitled"), el("div", "p", n.preview || "No content"));
     a.title = timesTooltip(n, state.me);
     // "5 min ago by Bob": the editor is named when it's someone else.
@@ -42,12 +45,12 @@ export function renderList() {
   }));
 }
 
-export async function createNote() {
+export async function createNote({ replace = false } = {}) {
   try {
     const { id } = await api.notes.create();
     const now = new Date().toISOString();
     state.notes.unshift({ id, title: "", preview: "", role: "owner", ownerName: state.me.name, shared: false, createdAt: now, updatedAt: now, updatedBy: null });
-    navigate(`#/n/${id}`);
+    navigate(`#/n/${id}`, { replace });
   } catch (err) {
     handleAuthError(err);
   }

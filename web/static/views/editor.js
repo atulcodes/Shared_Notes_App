@@ -49,7 +49,7 @@ export async function openNote(id) {
   };
   applyAccess(meta.canEdit);
   r.del.hidden = !(meta.role === "owner" || can(PERM.ALL_NOTES));
-  r.back.addEventListener("click", () => navigate("#/"));
+  r.back.addEventListener("click", () => state.shell.root.classList.remove("has-note")); // small screens: show the list
   r.share.addEventListener("click", () => openShare(meta));
   r.del.addEventListener("click", async () => {
     if (!confirm("Delete this note for everyone? This can't be undone.")) return;

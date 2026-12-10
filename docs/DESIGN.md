@@ -7,7 +7,7 @@
 | | |
 |---|---|
 | Status | v1 implemented |
-| Last updated | 2026-12-10 (times shown in 12-hour format) |
+| Last updated | 2026-12-10 (sign-in opens the latest note) |
 | Repo | https://github.com/atulcodes/Shared_Notes_App |
 
 ---
@@ -102,6 +102,15 @@ flowchart LR
   (nil discards), injected by `main.go`.
 * **Front end modules** (`web/static`):
   * `app.js`: the entry point and router
+  * **Landing (`#/`):** there is no empty "select a note" screen. Signing
+    in, or any visit to `#/` (Back from admin, after deleting a note),
+    opens the most recently edited note in the user's list, their own or
+    shared with them (`shell.js` `openLatestNote`). With no notes, it
+    creates one empty note and opens it, ready to type in. Visiting again
+    reuses that note, since it is now the latest. The redirect replaces
+    `#/` in the history (`navigate(…, { replace: true })`), so Back
+    doesn't bounce. On small screens the editor's "←" just shows the list
+    over the open note; tapping that note again shows it
   * `log.js`: levelled browser logging (§9.1)
   * `api.js`: every endpoint call; errors carry the status, `code` and
     the server's request ID
@@ -856,8 +865,15 @@ production they are JSON lines on stdout, collected by CloudWatch Logs.
 | 2026-12-10 | Images tagged by commit SHA with immutable ECR tags; each deploy registers a task definition revision | Every deploy is traceable to a commit, a tag can't be overwritten, and rollback is redeploying an older SHA. With `:latest` and `--force-new-deployment` the running version was unknowable and rollback impossible |
 | 2026-12-10 | Version baked in at build (`-ldflags -X main.version`) and reported by `/healthz` | Lets the workflow prove the new code is live, and lets anyone check what production runs |
 | 2026-12-10 | Region `ap-south-1` (Mumbai) and a Route 53 domain | Lowest latency for users across India; Route 53 Alias records and ACM DNS validation work without extra steps |
+| 2026-12-10 | Landing on `#/` opens the latest note, or creates one empty note when there are none | An empty screen asked the user to pick or create before doing anything. Creating at most one note keeps it cheap: the new note is then the latest, so later landings reuse it instead of piling up empty notes |
 
 ## 13. Changelog
+
+* **2026-12-10.** The empty "Select a note, or Create a note" screen is
+  gone. Signing in (or any visit to `#/`) opens the user's most recently
+  edited note, or a new empty note if they have none. Deleting a note
+  opens the latest remaining one. The mobile "←" shows the list without
+  going through `#/` (§3).
 
 * **2026-12-10.** Times are always shown in 12-hour format with a
   lowercase am/pm ("today at 2:05 pm", tooltip "10 Dec 2026 at 2:05 pm"),

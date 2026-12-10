@@ -140,13 +140,33 @@ console.log("✓ username availability: hint, taken (any case) with suggestions,
 }
 console.log("✓ theme switch: System follows the OS, Light/Dark override it and are remembered");
 
-// ---- create and write a note ----
-await ada.page.getByRole("button", { name: "New note" }).click();
+// ---- landing: a new user gets an empty note, ready to type in ----
+await ada.page.waitForURL(/#\/n\/[0-9a-f-]{36}$/);
+assert.equal(await ada.page.locator(".note-item").count(), 1, "exactly one note is created on landing");
+assert.equal(await ada.page.getByLabel("Title", { exact: true }).inputValue(), "");
+const firstNote = ada.page.url().split("#/n/")[1];
+await ada.page.goto(`${BASE}/#/`); // landing again reuses it instead of piling up empty notes
+await ada.page.waitForURL(`${BASE}/#/n/${firstNote}`);
+assert.equal(await ada.page.locator(".note-item").count(), 1, "landing again doesn't create another note");
+console.log("✓ landing with no notes opens a new empty note (once)");
+
+// ---- write a note ----
 await ada.page.getByLabel("Title", { exact: true }).fill("Engine plans");
 await ada.page.getByLabel("Note", { exact: true }).fill("Step one: gears.");
 await ada.page.locator(".status", { hasText: "Saved" }).waitFor();
 await ada.page.locator(".note-item.active .t", { hasText: "Engine plans" }).waitFor(); // debounced refresh
-console.log("✓ create note, autosave, sidebar updates");
+console.log("✓ write in a note, autosave, sidebar updates");
+
+// ---- New note, then deleting it lands on the latest remaining note ----
+await ada.page.getByRole("button", { name: "New note" }).click();
+await ada.page.waitForURL((u) => /#\/n\//.test(u.hash) && !u.hash.endsWith(firstNote));
+await ada.page.getByLabel("Note", { exact: true }).fill("Scratch.");
+await ada.page.locator(".status", { hasText: "Saved" }).waitFor();
+ada.page.once("dialog", (d) => d.accept());
+await ada.page.getByRole("button", { name: "Delete" }).click();
+await ada.page.waitForURL(`${BASE}/#/n/${firstNote}`);
+await ada.page.waitForFunction(() => document.querySelector("[data-ref=title]")?.value === "Engine plans");
+console.log("✓ New note; deleting a note opens the latest remaining one");
 
 // ---- opening a note never saves it (even one with deleted text) ----
 {
@@ -165,8 +185,14 @@ console.log("✓ create note, autosave, sidebar updates");
   await page.locator(".status", { hasText: "Saved" }).waitFor();
   await page.waitForTimeout(1500);
   assert.equal(await edited(), before, "reopening a note doesn't change it");
-  await page.goto(`${BASE}/#/`);
-  await page.locator(".note-item", { hasText: "Engine plans" }).click(); // and from the sidebar
+  await page.goto(`${BASE}/#/`); // lands on the latest note: this one
+  await page.waitForURL(`${BASE}/#/n/${id}`);
+  await page.locator(".status", { hasText: "Saved" }).waitFor();
+  await page.waitForTimeout(1500);
+  assert.equal(await edited(), before, "landing on it doesn't change it");
+  await page.getByRole("button", { name: "New note" }).click(); // away, then back from the sidebar
+  await page.waitForURL((u) => !u.hash.endsWith(id));
+  await page.locator(".note-item", { hasText: "Engine plans" }).click();
   await page.locator(".status", { hasText: "Saved" }).waitFor();
   await page.waitForTimeout(1500);
   assert.equal(await edited(), before, "opening it from the sidebar doesn't change it");

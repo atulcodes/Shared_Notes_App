@@ -145,8 +145,6 @@ label input[data-check=taken], label input[data-check=invalid] { border-color: v
 .me { flex: 1; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .main { min-width: 0; min-height: 0; }
-.empty { height: 100%; display: grid; place-content: center; justify-items: center; gap: 8px; color: var(--muted); }
-.empty p { margin: 0; }
 
 /* editor */
 .editor { height: 100%; display: flex; flex-direction: column; position: relative; }
