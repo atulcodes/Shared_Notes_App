@@ -120,6 +120,10 @@ DESIGN.md §4 and §12.
   applied one.
 - The server treats Yjs data as opaque bytes. Keep the ordering and
   compaction guarantees in `internal/collab/hub.go` (DESIGN.md §5.4).
+- Two environments: local (docker compose, `.env` from `.env.example`) and
+  production (AWS `ap-south-1`). Production deploys only through the manual
+  **Deploy to production** workflow (`deploy.yml`, DESIGN.md §9); never
+  deploy from a local machine or point local config at production.
 - One serving instance at a time is a deliberate invariant (DESIGN.md §8.2).
   Don't scale the ECS service above 1 without redesigning it.
 - Authorization: gate features on **permissions** (`internal/rbac`,
