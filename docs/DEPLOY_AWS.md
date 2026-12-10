@@ -14,10 +14,11 @@ GitHub Actions ──(OIDC role)──▶ ECR push + ECS redeploy
 ```
 
 **Time:** about 60–90 minutes of work, mostly waiting for RDS and the
-certificate. Amazon SES production access (for verification and
-password-reset email) can take **up to a day** to be approved, so start
-Part 4b early. Until it's approved, new users outside your verified test
-addresses can't verify their email.
+certificate. Amazon SES production access (for activation, email-change
+and password-reset email) can take **up to a day** to be approved, so
+start Part 4b early. **New accounts can't be used until their activation
+email arrives**, so until SES is approved only people whose addresses you
+verified in SES can sign up.
 **Cost:** roughly **$65–80/month** in us-east-1 (§ Costs).
 
 > **Conventions.**
@@ -159,10 +160,11 @@ this order**, because each rule refers to the group before it.
    * 📋 **Secret ARN**, from *Configuration* → *Master credentials ARN*
      (`arn:aws:secretsmanager:<REGION>:<ACCOUNT_ID>:secret:rds!db-…`).
 
-## Part 4b: Email for verification and password resets (Amazon SES)
+## Part 4b: Email for activation and password resets (Amazon SES)
 
-The app sends two kinds of email through Amazon SES's SMTP interface: a
-**verification link** when someone signs up or changes their email, and
+The app sends three kinds of email through Amazon SES's SMTP interface: an
+**activation link** when someone signs up (the account can't be used until
+it's opened), a **confirmation link** when someone changes their email, and
 **password-reset links**. Use the **same region** as everything else.
 
 1. **Verify your sending domain.**
@@ -182,9 +184,10 @@ The app sends two kinds of email through Amazon SES's SMTP interface: a
 2. **Leave the sandbox.**
    * Go to **SES** → **Account dashboard** → **Request production access**.
    * Mail type: **Transactional**. Website URL: your app's URL.
-   * Use case: *"Transactional email only: an email-verification link when
-     a user signs up or changes their address, and password-reset links
-     when a user asks for one. Low volume, no marketing."*
+   * Use case: *"Transactional email only: an account-activation link
+     when a user signs up, a confirmation link when they change their
+     address, and password-reset links when they ask for one. Low volume,
+     no marketing."*
    * Approval usually takes under 24 hours. Until then SES delivers only to
      verified addresses.
 3. **Create SMTP credentials.**
@@ -233,6 +236,26 @@ The app sends two kinds of email through Amazon SES's SMTP interface: a
 **CloudWatch** → **Log groups** → **Create log group**:
 * Name: `/ecs/shared-notes`
 * Retention: **30 days**
+
+Click **Create**. The app writes one JSON object per line
+(`LOG_FORMAT=json`), so CloudWatch Logs Insights can filter on any field.
+Useful queries (**CloudWatch** → **Logs Insights**, log group
+`/ecs/shared-notes`):
+
+```
+# Errors, newest first
+fields @timestamp, msg, err, request_id, user_id | filter level = "ERROR" | sort @timestamp desc
+
+# Everything that happened in one request (a user can read the ID from the
+# X-Request-Id response header in their browser's devtools)
+fields @timestamp, level, msg | filter request_id = "<id>" | sort @timestamp asc
+
+# Slowest API requests
+fields @timestamp, method, path, status, duration_ms | filter msg = "http request" | sort duration_ms desc | limit 20
+
+# Audit trail (admin and destructive actions)
+fields @timestamp, action, actor_username, note, user | filter msg = "audit" | sort @timestamp desc
+```
 
 ## Part 7: HTTPS certificate (skip if you have no domain yet)
 
@@ -311,8 +334,8 @@ Click **Create**.
 2. Replace everything with the JSON below and fill in the `<…>` values,
    including `<SMTP_SECRET_ARN>` from Part 4b.
 
-   * `APP_BASE_URL` is the address people use (it goes into verification
-     and reset emails).
+   * `APP_BASE_URL` is the address people use (it goes into activation,
+     email-change and reset emails).
      Without a domain, use `http://<ALB DNS>`.
    * `MAIL_FROM` must use the domain or address you verified in SES.
 
@@ -321,6 +344,11 @@ Click **Create**.
    * `<DB_ENDPOINT>` and `<SECRET_ARN>` from Part 4.
    * `<REGION>` and `<ACCOUNT_ID>`.
 3. Set `SECURE_COOKIES` to `"false"` **only** if you skipped HTTPS.
+   * `LOG_LEVEL` can be `debug` while you investigate a problem (more
+     detail, more log volume), then back to `info`. Changing it means a new
+     task definition revision and a redeploy.
+   * `UNACTIVATED_ACCOUNT_TTL_DAYS`: sign-ups never activated (and owning
+     no notes) are deleted after this many days, which frees the username.
 
 ```json
 {
@@ -348,7 +376,10 @@ Click **Create**.
         { "name": "APP_BASE_URL", "value": "https://notes.yourdomain.com" },
         { "name": "SMTP_HOST", "value": "email-smtp.<REGION>.amazonaws.com" },
         { "name": "SMTP_PORT", "value": "587" },
-        { "name": "MAIL_FROM", "value": "Shared Notes <no-reply@yourdomain.com>" }
+        { "name": "MAIL_FROM", "value": "Shared Notes <no-reply@yourdomain.com>" },
+        { "name": "LOG_LEVEL", "value": "info" },
+        { "name": "LOG_FORMAT", "value": "json" },
+        { "name": "UNACTIVATED_ACCOUNT_TTL_DAYS", "value": "7" }
       ],
       "secrets": [
         { "name": "DB_USER", "valueFrom": "<SECRET_ARN>:username::" },
@@ -374,13 +405,20 @@ Click **Create**.
 
 > **Admin account.** Put the email you will register with in
 > `ADMIN_EMAILS`. Separate several with commas. The account becomes an
-> admin when it **verifies** that email using the link sent at sign-up (so
-> SES must be working), or at the next deploy if it already has. From
+> admin when it **activates** with the link sent to that email at sign-up
+> (so SES must be working), or at the next deploy if it already has. From
 > the **Admin** page you can then make other users Admin, Premium or
 > Standard, so you don't need to edit the task definition for each one.
 
 > The app creates its tables automatically on first start (embedded
-> migrations), so you don't need to run any SQL by hand.
+> migrations), so you don't need to run any SQL by hand. The logs show a
+> `migration applied` line for each one.
+
+> **Upgrading an existing deployment?** From this version, accounts that
+> never verified their email are signed out and must activate: on the
+> sign-in page they get **Send a new activation link**. Make sure SES works
+> (Part 4b) **before** deploying, including for your own admin account if
+> you never verified it.
 
 ## Part 10: ECS service
 
@@ -447,25 +485,35 @@ redeploys the service.
 1. Open `https://notes.yourdomain.com/healthz` (or
    `http://<ALB DNS>/healthz`). You should see `{"ok":true,…}`.
 2. Open the site and register **two** accounts, using a second browser or a
-   private window for the second one. Accounts sign in with a **username**;
-   the email is only for password recovery.
-   * Each registration sends a **Verify your email** message. Open the link
-     in the first account's email. Its sidebar prompt disappears, and if
-     that email is in `ADMIN_EMAILS`, the **Admin** link appears.
-3. With account A, create a note → **Share** → enter B's **username**.
-4. Open the same note as B and type in both windows. Text should appear in
-   the other window within a fraction of a second, with avatars at the top
-   right.
+   private window for the second one. Registration needs a **username and
+   an email**; accounts then sign in with the username.
+   * Registering doesn't sign you in. Each account gets an **Activate your
+     Shared Notes account** email; signing in before opening it shows
+     "isn't activated yet".
+   * Open each link, then sign in. If an email is in `ADMIN_EMAILS`, that
+     account sees the **Admin** link.
+3. With account A, create a note → **Share** → enter B's **username**,
+   choose **Can view** → **Invite**.
+4. Open the same note as B: it says **View only** and can't be typed in,
+   but A's typing appears within a fraction of a second. In A's share
+   dialog switch B to **Can edit**: B's editor unlocks without reloading,
+   and both can type, with avatars at the top right.
 5. Sign out, click **Forgot password?** and enter your (verified) email. The email
    should arrive within a minute. Its link lets you set a new password,
    and it also reminds you of your username. While SES is still in the
    sandbox, this works only for verified addresses.
 6. Check the logs: **CloudWatch** → **Log groups** → `/ecs/shared-notes`.
+   You should see `starting`, `migration applied`, `listening`, and one
+   `http request` line per API call, each with a `request_id`.
 
 ## Part 13: Recommended extras (optional)
 
 * **Alarms** (CloudWatch → Alarms → Create alarm), sent to an SNS email
   topic:
+  * **Application errors.** First create a metric filter: **Log groups** →
+    `/ecs/shared-notes` → **Metric filters** → **Create metric filter**,
+    pattern `{ $.level = "ERROR" }`, namespace `SharedNotes`, metric
+    `AppErrors`, value `1`. Then alarm on `AppErrors` ≥ 1 over 5 minutes.
   * ALB `HTTPCode_Target_5XX_Count` > 10 over 5 minutes.
   * Target group `UnHealthyHostCount` ≥ 1 for 3 minutes.
   * RDS `CPUUtilization` > 80% for 15 minutes.
@@ -504,10 +552,12 @@ region.
 | Logs repeat `another instance is serving; waiting…` | The deployment settings aren't min 0% / max 100% (Part 10 step 3). Fix them and redeploy |
 | ALB returns 502/503 | The target isn't healthy yet. Check the target group health and the task logs |
 | You sign in, then appear signed out immediately | `SECURE_COOKIES=true` while you're browsing over plain HTTP |
-| No **Admin** link in the sidebar | You haven't verified your email yet (use **Resend link** in the sidebar, then reload), your email isn't in `ADMIN_EMAILS` (it's case-insensitive and must match exactly), or the service hasn't been redeployed since you added it |
+| "Your account isn't activated yet" | Open the link in the **Activate your Shared Notes account** email, or click **Send a new activation link** on the sign-in page (once a minute). If no email arrives, see the "No … email arrives" row |
+| No **Admin** link in the sidebar | Your account isn't activated with that email yet, your email isn't in `ADMIN_EMAILS` (it's case-insensitive and must match exactly), or the service hasn't been redeployed since you added it |
 | Live editing shows "Reconnecting…" forever | A proxy or firewall between you and the ALB is blocking WebSockets. Check the browser devtools Network → WS tab |
 | "Saving…" stays up for seconds while editing | Database writes are slow. Check RDS `WriteLatency` and `CPUUtilization` (Monitoring tab). On `db.t4g.micro`, sustained high CPU means burst credits ran out: move to `db.t4g.small` |
-| No reset or verification email arrives | Reset emails go only to **verified** emails. Look in the logs for `password reset request` or `verification email` errors. Common causes: SES is still in the **sandbox** (the recipient isn't verified), `MAIL_FROM` isn't a verified identity, wrong SMTP credentials (these are SES SMTP credentials, not IAM access keys), or `SMTP_HOST` is in a different region from the identity. The log line `SMTP_HOST not set` means emails are only being logged |
+| No reset, activation or email-change email arrives | Reset emails go only to an activated account's email. Search the logs for `level = "ERROR"` around that time (`activation email failed`, `password reset request failed`). Common causes: SES is still in the **sandbox** (the recipient isn't verified), `MAIL_FROM` isn't a verified identity, wrong SMTP credentials (these are SES SMTP credentials, not IAM access keys), or `SMTP_HOST` is in a different region from the identity. The log line `SMTP_HOST not set` means emails aren't sent at all |
+| A user reports an error | Ask for the `X-Request-Id` of the failing request (browser devtools → Network → the request → Response headers), then run the "Everything that happened in one request" query from Part 6 |
 | Reset link points to `localhost` | Set `APP_BASE_URL` in the task definition and redeploy |
 | GitHub deploy fails with `Not authorized to perform sts:AssumeRoleWithWebIdentity` | The role's trust policy repo/branch doesn't match `atulcodes/Shared_Notes_App` on `main` |
 
