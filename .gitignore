@@ -3,3 +3,6 @@
 *.test
 .env
 .DS_Store
+
+# Personal scratch notes (AWS values copied during setup)
+docs/temp_*
