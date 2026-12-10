@@ -14,8 +14,10 @@ GitHub Actions ──(OIDC role)──▶ ECR push + ECS redeploy
 ```
 
 **Time:** about 60–90 minutes of work, mostly waiting for RDS and the
-certificate. Amazon SES production access (for password-reset email) can
-take **up to a day** to be approved, so start Part 4b early.
+certificate. Amazon SES production access (for verification and
+password-reset email) can take **up to a day** to be approved, so start
+Part 4b early. Until it's approved, new users outside your verified test
+addresses can't verify their email.
 **Cost:** roughly **$65–80/month** in us-east-1 (§ Costs).
 
 > **Conventions.**
@@ -157,10 +159,11 @@ this order**, because each rule refers to the group before it.
    * 📋 **Secret ARN**, from *Configuration* → *Master credentials ARN*
      (`arn:aws:secretsmanager:<REGION>:<ACCOUNT_ID>:secret:rds!db-…`).
 
-## Part 4b: Email for password resets (Amazon SES)
+## Part 4b: Email for verification and password resets (Amazon SES)
 
-The app emails password-reset links through Amazon SES's SMTP interface.
-Use the **same region** as everything else.
+The app sends two kinds of email through Amazon SES's SMTP interface: a
+**verification link** when someone signs up or changes their email, and
+**password-reset links**. Use the **same region** as everything else.
 
 1. **Verify your sending domain.**
    * Go to **Amazon SES** → **Configuration → Identities** → **Create
@@ -179,8 +182,9 @@ Use the **same region** as everything else.
 2. **Leave the sandbox.**
    * Go to **SES** → **Account dashboard** → **Request production access**.
    * Mail type: **Transactional**. Website URL: your app's URL.
-   * Use case: *"Password reset emails, sent only when a registered user
-     asks for one. Low volume, no marketing."*
+   * Use case: *"Transactional email only: an email-verification link when
+     a user signs up or changes their address, and password-reset links
+     when a user asks for one. Low volume, no marketing."*
    * Approval usually takes under 24 hours. Until then SES delivers only to
      verified addresses.
 3. **Create SMTP credentials.**
@@ -307,7 +311,8 @@ Click **Create**.
 2. Replace everything with the JSON below and fill in the `<…>` values,
    including `<SMTP_SECRET_ARN>` from Part 4b.
 
-   * `APP_BASE_URL` is the address people use (it goes into reset emails).
+   * `APP_BASE_URL` is the address people use (it goes into verification
+     and reset emails).
      Without a domain, use `http://<ALB DNS>`.
    * `MAIL_FROM` must use the domain or address you verified in SES.
 
@@ -465,6 +470,10 @@ redeploys the service.
   * Target group `UnHealthyHostCount` ≥ 1 for 3 minutes.
   * RDS `CPUUtilization` > 80% for 15 minutes.
   * RDS `FreeStorageSpace` < 2 GB.
+  * RDS `WriteLatency` > 0.02 s (20 ms) for 10 minutes. Live editing
+    writes one row per batched keystroke update (DESIGN.md §8.1), so slow
+    writes show up as "Saving…" lingering for everyone. The RDS
+    **Monitoring** tab's `WriteIOPS` graph shows that write load.
 * **AWS WAF** on the ALB with the *Core rule set* and a rate-based rule,
   for extra brute-force protection.
 * **Budgets:** Billing → Budgets → create a monthly cost budget with an
@@ -497,6 +506,7 @@ region.
 | You sign in, then appear signed out immediately | `SECURE_COOKIES=true` while you're browsing over plain HTTP |
 | No **Admin** link in the sidebar | You haven't verified your email yet (use **Resend link** in the sidebar, then reload), your email isn't in `ADMIN_EMAILS` (it's case-insensitive and must match exactly), or the service hasn't been redeployed since you added it |
 | Live editing shows "Reconnecting…" forever | A proxy or firewall between you and the ALB is blocking WebSockets. Check the browser devtools Network → WS tab |
+| "Saving…" stays up for seconds while editing | Database writes are slow. Check RDS `WriteLatency` and `CPUUtilization` (Monitoring tab). On `db.t4g.micro`, sustained high CPU means burst credits ran out: move to `db.t4g.small` |
 | No reset or verification email arrives | Reset emails go only to **verified** emails. Look in the logs for `password reset request` or `verification email` errors. Common causes: SES is still in the **sandbox** (the recipient isn't verified), `MAIL_FROM` isn't a verified identity, wrong SMTP credentials (these are SES SMTP credentials, not IAM access keys), or `SMTP_HOST` is in a different region from the identity. The log line `SMTP_HOST not set` means emails are only being logged |
 | Reset link points to `localhost` | Set `APP_BASE_URL` in the task definition and redeploy |
 | GitHub deploy fails with `Not authorized to perform sts:AssumeRoleWithWebIdentity` | The role's trust policy repo/branch doesn't match `atulcodes/Shared_Notes_App` on `main` |
