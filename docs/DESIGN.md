@@ -201,7 +201,13 @@ editors.
 
 ### 5.3 Client: `collab.js`
 
-* Local edits are batched every 60 ms (`Y.mergeUpdates`) into one frame.
+* Local edits are batched every 60 ms (`FLUSH_MS`, merged with
+  `Y.mergeUpdates`) into one frame. Each frame becomes one database
+  `INSERT` (§8.1 *Database writes per edit*).
+* The editor's "Saving…/Saved" label is smoothed in the view
+  (`views/save-status.js`): "Saved" appears only after saves have settled
+  for 500 ms. This is presentation only and doesn't change how often
+  updates are sent or stored.
 * `seenSeq` is the highest sequence number the client has received, whether
   as an update or an ack. Since frames arrive in order, the local document
   contains **every** update with `seq ≤ seenSeq`.
@@ -443,6 +449,31 @@ concurrency. The bottleneck is a single-row `INSERT` per update. Postgres on
 `db.t4g.micro` handles this comfortably. Compaction keeps `note_updates`
 small.
 
+**Database writes per edit.** What each action costs the database:
+
+| Action | DB work |
+|---|---|
+| Typing (each 60 ms batch of keystrokes) | 1 `INSERT` into `note_updates` |
+| Editing pauses for 2.5 s (snapshot) | 1 transaction: update `notes` (`ydoc`, title, preview) and delete the folded `note_updates` rows |
+| Opening a note (first editor) | 1 read of the snapshot plus pending updates; later joiners are served from memory |
+| Any HTTP request or WebSocket connect | 1 session lookup; access is checked once at connect, not per keystroke |
+
+* **Rates.** Normal typing (5–8 keys/s) has gaps longer than 60 ms, so it is
+  about **one `INSERT` per keystroke**, 5–8/s per active typist. Very fast
+  typing is capped at about 16/s by the batching. 100 people typing at once
+  is roughly 500–800 inserts/s, within the measured ~1,000/s.
+* **Levers, if the write rate ever matters:**
+  1. *Longer client batching* (`FLUSH_MS` 60 → 250 ms) cuts writes about
+     3–4× for normal typing. It's a one-line change, but collaborators see
+     text up to ~¼ s later.
+  2. *Server-side group commit:* gather the updates that arrive within a few
+     milliseconds and write them in one multi-row `INSERT`. Collaborators
+     see changes just as fast, and it helps most with many notes active at
+     once. The ordering, ack-after-durable and failure rules of §5.2 must be
+     kept exactly.
+
+  Neither is needed at 1K DAU (§12).
+
 ### 8.2 Single serving instance (by design)
 
 Hubs live in process memory. If two instances served the same note:
@@ -542,6 +573,8 @@ App → DB on 5432 only. RDS is not publicly accessible.
 * The note list is capped at 500 entries, with client-side search only.
   Server-side full-text search (Postgres `tsvector`) would come next.
 * There are no live cursors of other users yet. Presence only shows avatars.
+* Every batched edit is its own `INSERT` (§8.1). Server-side group commit is
+  the first optimisation if write volume grows.
 
 ## 12. Decision log
 
@@ -565,10 +598,13 @@ App → DB on 5432 only. RDS is not publicly accessible.
 | 2026-12-10 | Email verification with uniqueness only among verified emails (a partial unique index); reset and admin rights require a verified email | Fixes email squatting without letting an unverified claim block the real owner. Conflicts surface only at verification, to the inbox owner, so registration doesn't reveal which emails exist |
 | 2026-12-10 | Changing email requires the current password | A stolen session alone shouldn't be able to redirect account recovery |
 | 2026-12-10 | Existing accounts aren't grandfathered as verified | Their emails were never proven and could have been squatted. Verifying is one click from the in-app prompt |
+| 2026-12-10 | Keep 60 ms client batching and one `INSERT` per update | Near-instant co-editing, with every acked edit durable. ~5–8 writes/s per typist is far below measured capacity at 1K DAU. Longer batching or server group commit (§8.1) are the levers if that changes |
 | 2026-12-10 | Admin access to private notes is logged, not blocked | "Admin has all permissions" was the requirement; the audit log gives accountability |
 
 ## 13. Changelog
 
+* **2026-12-10.** Docs: database write path per edit, the rates it produces
+  and the options to reduce them (§5.3, §8.1, §11, §12).
 * **2026-12-10.** UI: smoother save indicator (`views/save-status.js`).
   While typing it shows one steady "Saving…" with a pulsing dot instead of
   flipping to "Saved" several times a second. "Saved" (green dot) appears
