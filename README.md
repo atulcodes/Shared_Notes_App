@@ -32,6 +32,7 @@ go run ./cmd/server
 go test -race ./...                                    # unit tests
 AUTH_RATE_PER_MIN=1000 ADMIN_EMAILS=admin-e2e@example.com docker compose up -d --build   # start the stack
 ./test/e2e/run.sh                                      # end-to-end: 10 live editors, sharing, revocation, persistence
+./test/ui/run.sh                                       # browser test in Chromium (Playwright, via Docker)
 go run ./test/load -notes 20 -editors 10 -dur 30s      # load test
 ```
 
@@ -53,6 +54,6 @@ internal/auth     passwords, sessions, validation, password reset
 internal/rbac     user types (admin/std/premium) and their permissions
 internal/mail     email Sender interface: SMTP (SES) and log implementations
 migrations        embedded SQL migrations
-web/static        UI (app.js, collab.js, styles.css, vendored Yjs)
-test/e2e, test/load
+web/static        UI: app.js (router), views/ (one module per screen), api.js, collab.js, vendored Yjs
+test/e2e, test/ui, test/load
 ```

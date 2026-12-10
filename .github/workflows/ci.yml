@@ -29,5 +29,7 @@ jobs:
           timeout 60 sh -c 'until curl -sf localhost:8080/healthz; do sleep 1; done'
       - name: End-to-end collaboration test
         run: ./test/e2e/run.sh
+      - name: Browser UI test (Playwright)
+        run: ./test/ui/run.sh
       - if: failure()
         run: docker compose logs app
