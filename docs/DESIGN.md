@@ -7,7 +7,7 @@
 | | |
 |---|---|
 | Status | v1 implemented |
-| Last updated | 2026-12-10 (created / last edited, and by whom) |
+| Last updated | 2026-12-10 (short production trials: budget alert and full teardown) |
 | Repo | https://github.com/atulcodes/Shared_Notes_App |
 
 ---
@@ -674,6 +674,11 @@ DEPLOY_AWS.md Parts 2c and 10):
 5. Polls `APP_URL/healthz` until it reports the new `version`, so a green
    run means the new code is serving.
 
+**Short trials and cost safety.** Production can run for just a few days:
+almost everything bills by the hour (about $14–18 for 7 days). DEPLOY_AWS.md
+makes a budget alert the first setup step (Part 0b) and ends with a full
+teardown checklist that covers everything that keeps billing.
+
 **Rollback:** run the same workflow with the `commit` input set to an older
 SHA; its image is reused. Migrations only go forward, so rolling back past a
 schema change needs care (DEPLOY_AWS.md Part 10c).
@@ -827,6 +832,7 @@ production they are JSON lines on stdout, collected by CloudWatch Logs.
 | 2026-12-10 | Admin access to private notes is logged, not blocked | "Admin has all permissions" was the requirement; the audit log gives accountability |
 | 2026-12-10 | Live username availability checked by the server, not by rules copied into the browser | One source of truth for the format and messages; the form just debounces and displays. Suggestions are checked in the same query, so every one offered is free |
 | 2026-12-10 | Availability check allowed despite revealing that a username exists | Usernames are already public: sharing is by username and registering a taken one says so. The separate rate limit keeps it from being a fast enumeration tool |
+| 2026-12-10 | A budget alert is the first setup step, and teardown is a complete, ordered checklist with a final check of the bill | The user wanted to run production for 7 days. The ALB, its public IPs and RDS keep billing while the app is stopped, RDS can only be paused for 7 days, and snapshots, secrets and the hosted zone linger after a partial teardown |
 | 2026-12-10 | Store the last editor as `notes.updated_by`, beside `updated_at` | The user wanted "edited by whom" on shared notes, without denormalising. It's one fact the server can't derive (updates carry no author and are compacted away); names come from `users` by join. `NULL` for history rather than guessing the owner |
 | 2026-12-10 | Announce the editor with an `edited` frame only when it changes, instead of an author field on every update | Keeps the binary update frame and its hot path unchanged, and costs one small frame per change of typist rather than per keystroke batch |
 | 2026-12-10 | Name the editor only on shared notes | On a private note it is always you, so "by you" is noise; on shared notes it's the point |
@@ -843,6 +849,11 @@ production they are JSON lines on stdout, collected by CloudWatch Logs.
 
 ## 13. Changelog
 
+* **2026-12-10.** Short production trials: DEPLOY_AWS.md gains Part 0b
+  (budget alert, first), short-trial tips and costs (about $14–18 for 7
+  days), and a complete teardown checklist (including Secrets Manager,
+  the SES SMTP user, RDS automated backups, the hosted zone and a final
+  bill check). Docs only.
 * **2026-12-10.** Created and last edited, and by whom: the editor shows
   "Created … · Edited … by …" (live, with exact times on hover) and the
   sidebar "5 min ago by Bob" on shared notes. Migration `007` adds

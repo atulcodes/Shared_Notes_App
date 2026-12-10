@@ -25,6 +25,9 @@ start Part 4b early. **New accounts can't be used until their activation
 email arrives**, so until SES is approved only people whose addresses you
 verified in SES can sign up.
 **Cost:** roughly **$60–75/month** in Mumbai, plus the domain (§ Costs).
+AWS bills by the hour, so a **short trial of 7 days costs about $14–18**,
+as long as you delete everything afterwards (§ Tearing it down). Set up
+the budget alert in Part 0b first, whatever the length.
 
 > **Conventions.**
 > * Use **one region** for everything: **Asia Pacific (Mumbai)
@@ -78,6 +81,37 @@ Pick **one** of these:
 
 > The hosted zone costs $0.50/month. Leave the domain's **auto-renew** on:
 > if it lapses, the app's address stops working.
+
+## Part 0b: Budget alert (do this first)
+
+Several resources here bill by the hour **even when the app is stopped**
+(the load balancer, its public IP addresses, RDS). A budget alert emails
+you if anything costs more than expected, for example something left
+behind after a teardown.
+
+1. **Billing and Cost Management** → **Budgets** → **Create budget**.
+2. Choose **Customize (advanced)** → **Cost budget** → **Next**.
+3. Name `notes-monthly`, period **Monthly**, budget amount **$20** for a
+   7-day trial. For a longer run use about **$80**.
+4. **Configure alerts** → add three thresholds, each emailing you:
+   * **50%** of the budgeted amount, **Actual**;
+   * **80%**, **Actual**;
+   * **100%**, **Forecasted**.
+5. **Create budget**.
+
+> Billing data lags by up to a day, so a budget is a **safety net, not a
+> timer**. For a trial, also put a reminder in your calendar for the
+> teardown day.
+>
+> Optional, also free: **Billing and Cost Management** → **Cost Anomaly
+> Detection** → create a monitor for *AWS services* with an email alert.
+
+> **Short trial (a few days)?** The defaults below already suit it
+> (Dev/Test, Single-AZ RDS). Also:
+> * set the log group's retention to **7 days** in Part 6;
+> * leave deletion protection on in Part 4, and turn it off when tearing
+>   down;
+> * skip the optional extras in Part 13 (WAF, Multi-AZ).
 
 ## Part 1: Container registry (ECR)
 
@@ -646,8 +680,8 @@ within a few minutes.
     **Monitoring** tab's `WriteIOPS` graph shows that write load.
 * **AWS WAF** on the ALB with the *Core rule set* and a rate-based rule,
   for extra brute-force protection.
-* **Budgets:** Billing → Budgets → create a monthly cost budget with an
-  email alert.
+* **Budgets:** set up in Part 0b. Revisit the amount if you keep the app
+  running.
 
 ## Costs (approximate, Mumbai `ap-south-1`, on-demand)
 
@@ -665,6 +699,16 @@ within a few minutes.
 
 Multi-AZ RDS adds about $13. Check the AWS Pricing Calculator for your
 region.
+
+**Short trial (7 days).** Almost everything above is charged by the hour,
+so 7 days costs about 7/30 of the total: **roughly $14–18**. Not charged
+by the hour:
+* the Route 53 hosted zone: **$0.50**, charged for the whole month;
+* the domain: a **yearly** fee, not refunded if you stop early.
+
+After a teardown (below), only these keep charging, and only if you keep
+them: an RDS snapshot (about $2/month for 20 GB) and the hosted zone
+($0.50/month).
 
 ## Troubleshooting
 
@@ -692,9 +736,64 @@ region.
 
 ## Tearing it down
 
-Delete in this order:
-1. ECS service, then the cluster.
-2. ALB, then the target group.
-3. RDS. Disable deletion protection first, and take a final snapshot if
-   you want one.
-4. ECR repository, the log group, the security groups and the IAM roles.
+Delete in this order: each step frees what the next one depends on. The
+**bold** note says what it stops billing. Stay in **`ap-south-1`**.
+
+1. **Keep the data?** **RDS** → `notes-db` → **Actions** → **Take
+   snapshot**. It costs about $2/month for 20 GB until you delete it. Skip
+   this if the trial data doesn't matter.
+2. **GitHub:** repository **Settings** → **Environments** → delete
+   `production` (or its variables), so the deploy button can't recreate
+   anything.
+3. **Route 53:** in the hosted zone, delete the `notes` alias record.
+4. **ECS:** **Clusters** → `notes-cluster` → **Services** → `notes-service` →
+   **Update** → desired tasks **0** → then **Delete service**. Then delete
+   the cluster. Deregistering the task definition revisions is free and
+   optional. **Stops Fargate and the task's public IP.**
+5. **Load balancer:** **EC2** → **Load balancers** → delete `notes-alb`;
+   then **Target groups** → delete `notes-tg`. **Stops the ALB and its two
+   public IPs.**
+6. **RDS:**
+   * `notes-db` → **Modify** → untick **deletion protection** → **Apply
+     immediately**.
+   * **Actions** → **Delete**: choose whether to create a final snapshot,
+     **untick "Retain automated backups"**, confirm. **Stops RDS.**
+   * **Secrets Manager:** check that the RDS-managed secret (`rds!db-…`) is
+     gone. Delete `shared-notes/smtp` too (**Actions** → **Delete
+     secret**; AWS waits at least 7 days before it's removed). **Stops
+     $0.40/month per secret.**
+7. **ECR:** delete the `shared-notes` repository (type `delete` to remove
+   its images too). **Stops image storage.**
+8. **CloudWatch:** delete the `/ecs/shared-notes` log group, its metric
+   filter, any alarms from Part 13, and their **SNS** topic and
+   subscription. **Stops log storage.**
+9. **Free, but tidy up** (in this order):
+   * **ACM:** delete the certificate (possible once the ALB is gone).
+   * **SES:** delete the domain or email identities. **IAM** → **Users**:
+     delete the `ses-smtp-user…` user that Part 4b created (its access key
+     is the SMTP password).
+   * **EC2** → **Security groups:** delete `notes-alb-sg`, `notes-app-sg`
+     and `notes-db-sg`. If one refuses, a network interface still uses it:
+     wait a few minutes after steps 4–6.
+   * **IAM** → **Roles:** delete `shared-notes-github-deploy`, and
+     `ecsTaskExecutionRole` if nothing else uses it. **Identity
+     providers:** delete `token.actions.githubusercontent.com`.
+10. **Domain and DNS** (only if you won't use the domain again soon):
+    * Delete the remaining records in the hosted zone, then the **hosted
+      zone** itself. **Stops $0.50/month.** If you bought the domain in
+      Route 53, it keeps its registration; its DNS simply stops resolving.
+    * Turn **auto-renew off** if you don't want the domain next year (a
+      registration can't be refunded).
+11. **Check that nothing is left:**
+    * **Resource Groups & Tag Editor** → **Tag Editor**, region
+      `ap-south-1`, resource types **All supported resource types** →
+      **Search resources**. Nothing from this guide should be listed.
+    * **EC2** → **Network interfaces** (none from ECS, the ALB or RDS) and
+      **Elastic IPs** (none).
+    * **RDS** → **Snapshots** and **Automated backups**: only what you
+      chose to keep.
+    * **The next day:** **Billing and Cost Management** → **Bills**, and
+      **Cost Explorer** grouped by **Service**. New charges should be only
+      the hosted zone (if kept) and any snapshot you kept.
+    * Keep the Part 0b budget for a month to catch anything missed, then
+      delete it if you like.
