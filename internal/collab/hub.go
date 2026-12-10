@@ -1,0 +1,314 @@
+// Package collab implements real-time collaborative editing of a note.
+//
+// Clients edit a Yjs (CRDT) document in the browser. The server never
+// interprets Yjs data: it orders, persists and fans out opaque updates.
+// Every update gets a monotonically increasing sequence number (its DB id).
+// Clients periodically send a compacted snapshot "covering" all updates up to a
+// sequence number they have seen; the server stores it and drops the covered
+// updates. Because Yjs updates are idempotent and commutative, replaying any
+// update that is also contained in a snapshot is harmless.
+package collab
+
+import (
+	"context"
+	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"sort"
+	"sync"
+
+	"github.com/atulcodes/Shared_Notes_App/internal/store"
+)
+
+// Binary frame types: [type:1][seq:8 big-endian][payload].
+const (
+	MsgSnapshot byte = 1 // server->client: compacted state, seq = covered seq
+	MsgUpdate   byte = 2 // both ways: a Yjs update (client->server has no seq)
+	MsgAck      byte = 3 // server->client: your update was stored as seq
+)
+
+const maxConnsPerUser = 3
+
+var (
+	ErrNoteFull     = errors.New("too many people are editing this note right now")
+	ErrTooManyConns = errors.New("too many open tabs for this note")
+	ErrStaleSeq     = errors.New("snapshot sequence is ahead of the server")
+)
+
+// Frame is one outgoing WebSocket message.
+type Frame struct {
+	Text bool
+	Data []byte
+}
+
+// Client is one WebSocket connection to a note.
+type Client struct {
+	User    store.User
+	Initial []Frame       // full state at join time, written before Send
+	Send    chan Frame    // buffered; the connection's writer drains it
+	Done    chan struct{} // closed by the hub when the client must disconnect
+
+	closeOnce sync.Once
+	reason    string
+}
+
+func NewClient(u store.User) *Client {
+	return &Client{User: u, Send: make(chan Frame, 256), Done: make(chan struct{})}
+}
+
+// Reason explains why the hub disconnected the client (empty if it didn't).
+func (c *Client) Reason() string { return c.reason }
+
+func (c *Client) kick(reason string) {
+	c.closeOnce.Do(func() { c.reason = reason; close(c.Done) })
+}
+
+// enqueue never blocks: a client that cannot keep up is disconnected and
+// resynchronises from scratch when it reconnects.
+func (c *Client) enqueue(f Frame) {
+	select {
+	case c.Send <- f:
+	default:
+		c.kick("connection too slow")
+	}
+}
+
+type Store interface {
+	LoadDoc(ctx context.Context, noteID string) ([]byte, int64, []store.Update, error)
+	AppendUpdate(ctx context.Context, noteID string, data []byte) (int64, error)
+	SaveSnapshot(ctx context.Context, noteID string, seq int64, ydoc []byte, title, content string) (bool, error)
+}
+
+// Manager owns one Hub per note that currently has connected clients.
+type Manager struct {
+	store      Store
+	maxEditors int
+	log        *slog.Logger
+
+	mu   sync.Mutex
+	hubs map[string]*Hub
+}
+
+func NewManager(s Store, maxEditors int, log *slog.Logger) *Manager {
+	return &Manager{store: s, maxEditors: maxEditors, log: log, hubs: map[string]*Hub{}}
+}
+
+// Hub serialises all edits of one note. Holding mu while writing to the DB
+// guarantees sequence numbers are broadcast in the order they were assigned.
+type Hub struct {
+	noteID string
+	m      *Manager
+
+	mu          sync.Mutex
+	closed      bool
+	loaded      bool
+	snapshot    []byte
+	snapshotSeq int64
+	updates     []store.Update
+	lastSeq     int64
+	clients     map[*Client]struct{}
+}
+
+// Join attaches c to the note's hub and queues the full current state to it.
+func (m *Manager) Join(ctx context.Context, noteID string, c *Client) (*Hub, error) {
+	for {
+		m.mu.Lock()
+		h := m.hubs[noteID]
+		if h == nil {
+			h = &Hub{noteID: noteID, m: m, clients: map[*Client]struct{}{}}
+			m.hubs[noteID] = h
+		}
+		m.mu.Unlock()
+
+		h.mu.Lock()
+		if h.closed { // raced with the last client leaving; get a fresh hub
+			h.mu.Unlock()
+			continue
+		}
+		err := h.joinLocked(ctx, c)
+		empty := len(h.clients) == 0
+		h.mu.Unlock()
+		if err != nil && empty {
+			m.release(h)
+		}
+		return h, err
+	}
+}
+
+func (h *Hub) joinLocked(ctx context.Context, c *Client) error {
+	users, conns := map[int64]bool{}, 0
+	for cl := range h.clients {
+		users[cl.User.ID] = true
+		if cl.User.ID == c.User.ID {
+			conns++
+		}
+	}
+	if !users[c.User.ID] && len(users) >= h.m.maxEditors {
+		return ErrNoteFull
+	}
+	if conns >= maxConnsPerUser {
+		return ErrTooManyConns
+	}
+	if !h.loaded {
+		snap, snapSeq, ups, err := h.m.store.LoadDoc(ctx, h.noteID)
+		if err != nil {
+			return err
+		}
+		h.snapshot, h.snapshotSeq, h.updates, h.lastSeq = snap, snapSeq, ups, snapSeq
+		if n := len(ups); n > 0 {
+			h.lastSeq = ups[n-1].Seq
+		}
+		h.loaded = true
+	}
+
+	// The initial sync is captured under h.mu before the client becomes
+	// visible to broadcasts, so nothing can interleave with it. The
+	// connection writer sends Initial before anything queued on Send.
+	initial := make([]Frame, 0, len(h.updates)+2)
+	if len(h.snapshot) > 0 {
+		initial = append(initial, binFrame(MsgSnapshot, h.snapshotSeq, h.snapshot))
+	}
+	for _, u := range h.updates {
+		initial = append(initial, binFrame(MsgUpdate, u.Seq, u.Data))
+	}
+	c.Initial = append(initial, jsonFrame(map[string]any{"type": "synced", "seq": h.lastSeq}))
+	h.clients[c] = struct{}{}
+	h.broadcastPresenceLocked()
+	return nil
+}
+
+// Leave detaches c; the hub is discarded once nobody is connected.
+func (h *Hub) Leave(c *Client) {
+	h.mu.Lock()
+	if _, ok := h.clients[c]; !ok {
+		h.mu.Unlock()
+		return
+	}
+	delete(h.clients, c)
+	empty := len(h.clients) == 0
+	if !empty {
+		h.broadcastPresenceLocked()
+	}
+	h.mu.Unlock()
+	if empty {
+		h.m.release(h)
+	}
+}
+
+func (m *Manager) release(h *Hub) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if len(h.clients) == 0 && !h.closed {
+		h.closed = true
+		if m.hubs[h.noteID] == h {
+			delete(m.hubs, h.noteID)
+		}
+	}
+}
+
+// ApplyUpdate persists a client's Yjs update, acks it and relays it to everyone else.
+func (h *Hub) ApplyUpdate(ctx context.Context, from *Client, data []byte) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if _, ok := h.clients[from]; !ok {
+		return errors.New("not joined")
+	}
+	seq, err := h.m.store.AppendUpdate(ctx, h.noteID, data)
+	if err != nil {
+		return err
+	}
+	h.updates = append(h.updates, store.Update{Seq: seq, Data: data})
+	h.lastSeq = seq
+	from.enqueue(binFrame(MsgAck, seq, nil))
+	f := binFrame(MsgUpdate, seq, data)
+	for cl := range h.clients {
+		if cl != from {
+			cl.enqueue(f)
+		}
+	}
+	return nil
+}
+
+// ApplySnapshot stores a client-produced compaction covering updates <= seq.
+func (h *Hub) ApplySnapshot(ctx context.Context, seq int64, ydoc []byte, title, content string) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if seq > h.lastSeq {
+		return ErrStaleSeq
+	}
+	if seq < h.snapshotSeq {
+		return nil // an older snapshot than what we have; ignore
+	}
+	applied, err := h.m.store.SaveSnapshot(ctx, h.noteID, seq, ydoc, title, content)
+	if err != nil || !applied {
+		return err
+	}
+	h.snapshot, h.snapshotSeq = ydoc, seq
+	i := sort.Search(len(h.updates), func(i int) bool { return h.updates[i].Seq > seq })
+	h.updates = append([]store.Update(nil), h.updates[i:]...)
+	return nil
+}
+
+// PendingUpdates reports how many updates are not yet folded into a snapshot.
+func (h *Hub) PendingUpdates() int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return len(h.updates)
+}
+
+func (h *Hub) broadcastPresenceLocked() {
+	seen := map[int64]bool{}
+	users := []map[string]any{}
+	for cl := range h.clients {
+		if !seen[cl.User.ID] {
+			seen[cl.User.ID] = true
+			users = append(users, map[string]any{"id": cl.User.ID, "name": cl.User.Name})
+		}
+	}
+	sort.Slice(users, func(i, j int) bool { return users[i]["id"].(int64) < users[j]["id"].(int64) })
+	f := jsonFrame(map[string]any{"type": "presence", "users": users})
+	for cl := range h.clients {
+		cl.enqueue(f)
+	}
+}
+
+// Kick disconnects a user's connections to a note (e.g. after access is revoked).
+// userID 0 disconnects everyone (e.g. the note was deleted).
+func (m *Manager) Kick(noteID string, userID int64, reason string) {
+	m.mu.Lock()
+	h := m.hubs[noteID]
+	m.mu.Unlock()
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for cl := range h.clients {
+		if userID == 0 || cl.User.ID == userID {
+			cl.kick(reason)
+		}
+	}
+}
+
+// ActiveHubs returns the number of notes currently open (for metrics/tests).
+func (m *Manager) ActiveHubs() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return len(m.hubs)
+}
+
+func binFrame(t byte, seq int64, payload []byte) Frame {
+	b := make([]byte, 9+len(payload))
+	b[0] = t
+	binary.BigEndian.PutUint64(b[1:9], uint64(seq))
+	copy(b[9:], payload)
+	return Frame{Data: b}
+}
+
+func jsonFrame(v any) Frame {
+	b, _ := json.Marshal(v)
+	return Frame{Text: true, Data: b}
+}
