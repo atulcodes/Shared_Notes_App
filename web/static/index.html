@@ -44,6 +44,7 @@
         </div>
         <input class="search" data-ref="search" type="search" placeholder="Search" aria-label="Search notes">
         <nav class="note-list" data-ref="list"></nav>
+        <a class="admin-link" data-ref="adminLink" href="#/admin" hidden>Admin</a>
         <div class="sidebar-foot">
           <span class="avatar" data-ref="meAvatar"></span>
           <span class="me" data-ref="meName"></span>
@@ -76,6 +77,24 @@
         <textarea class="body" data-ref="body" placeholder="Start writing…" aria-label="Note" disabled></textarea>
       </div>
       <p class="banner" data-ref="banner" hidden></p>
+    </section>
+  </template>
+
+  <template id="tpl-admin">
+    <section class="admin">
+      <header class="toolbar">
+        <button class="btn ghost small back" data-ref="back" aria-label="Back to notes">←</button>
+        <h1 class="admin-title">Admin</h1>
+        <div class="tabs" role="tablist">
+          <button class="tab active" data-ref="tabUsers" role="tab">Users</button>
+          <button class="tab" data-ref="tabNotes" role="tab">Notes</button>
+        </div>
+      </header>
+      <div class="admin-body">
+        <input class="search" data-ref="search" type="search" placeholder="Search" aria-label="Search">
+        <p class="error" data-ref="error" hidden></p>
+        <ul class="rows" data-ref="rows"></ul>
+      </div>
     </section>
   </template>
 

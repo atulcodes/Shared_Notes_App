@@ -103,6 +103,29 @@ label input:focus, .search:focus, .share-form input:focus { border-color: var(--
 .c0 { background: #2563eb; } .c1 { background: #16a34a; } .c2 { background: #db2777; }
 .c3 { background: #ea580c; } .c4 { background: #7c3aed; } .c5 { background: #0891b2; }
 
+/* admin */
+.admin-link { display: block; margin: 4px 14px 8px; padding: 8px 10px; border-radius: 8px; font-size: 13px; font-weight: 500; text-decoration: none; color: var(--muted); }
+.admin-link:hover, .admin-link.active { background: var(--hover); color: var(--text); }
+.admin { height: 100%; display: flex; flex-direction: column; }
+.admin-title { font-size: 15px; margin: 0 auto 0 0; }
+.tabs { display: flex; gap: 2px; background: var(--hover); padding: 3px; border-radius: 9px; }
+.tab { font: inherit; font-size: 13px; font-weight: 500; border: 0; background: transparent; color: var(--muted); padding: 4px 12px; border-radius: 7px; cursor: pointer; }
+.tab.active { background: var(--panel); color: var(--text); box-shadow: 0 1px 2px rgb(0 0 0 / .08); }
+.admin-body { flex: 1; overflow-y: auto; width: 100%; max-width: 900px; margin: 0 auto; padding: 24px 32px; }
+.admin-body .search { margin: 0 0 12px; width: 100%; }
+.rows { list-style: none; margin: 0; padding: 0; }
+.rows li { display: flex; align-items: center; gap: 12px; padding: 12px 4px; border-bottom: 1px solid var(--line); }
+.rows .main-col { flex: 1; min-width: 0; }
+.rows .main-col > div { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rows .main-col > div:first-child { font-size: 14px; font-weight: 500; display: flex; gap: 6px; align-items: center; }
+.rows .main-col > div:last-child { color: var(--muted); font-size: 12px; }
+.rows .actions { display: flex; gap: 4px; flex: none; }
+.rows a { text-decoration: none; }
+.rows .role { font-size: 12px; color: var(--muted); padding: 0 8px; }
+.badge { font-size: 11px; font-weight: 600; border-radius: 99px; padding: 0 7px; background: var(--accent); color: var(--accent-text); }
+.badge.premium { background: transparent; color: var(--text); border: 1px solid var(--line); }
+.type-select { font: inherit; font-size: 13px; color: inherit; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 4px 8px; cursor: pointer; }
+
 /* dialog */
 .dialog { border: 1px solid var(--line); border-radius: 14px; padding: 20px; width: min(440px, calc(100% - 32px)); background: var(--panel); color: var(--text); }
 .dialog::backdrop { background: rgb(0 0 0 / .35); }

@@ -3,6 +3,12 @@ import { NoteSession, bindText } from "/collab.js";
 const app = document.getElementById("app");
 const state = { me: null, notes: [], filter: "", session: null, unbind: [], shell: null };
 
+// ---------- permissions (RBAC) ----------
+// Mirrors internal/rbac: gate UI on permissions, never on user type.
+const PERM = { ALL_NOTES: "notes:all", MANAGE_USERS: "users:manage" };
+const USER_TYPES = [["std", "Standard"], ["premium", "Premium"], ["admin", "Admin"]];
+const can = (perm) => !!state.me?.permissions?.includes(perm);
+
 // ---------- tiny helpers ----------
 async function api(method, path, body) {
   const res = await fetch(path, {
@@ -42,6 +48,8 @@ function avatar(name, id) {
 }
 const initials = (n) => n.split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0].toUpperCase()).join("") || "?";
 
+const typeLabel = (t) => (USER_TYPES.find(([v]) => v === t) || [t, t])[1];
+
 function timeAgo(iso) {
   const s = (Date.now() - new Date(iso)) / 1000;
   if (s < 60) return "just now";
@@ -71,8 +79,10 @@ async function route() {
   if (hash === "/login" || hash === "/register") return (location.hash = "#/");
 
   if (!state.shell) showShell();
+  state.shell.adminLink.classList.toggle("active", hash === "/admin");
   const m = hash.match(/^\/n\/([0-9a-f-]{36})$/);
   if (m) openNote(m[1]);
+  else if (hash === "/admin" && can(PERM.MANAGE_USERS)) showAdmin();
   else showEmpty();
 }
 
@@ -116,6 +126,7 @@ function showShell() {
   const r = render("tpl-shell");
   state.shell = r;
   r.meName.textContent = state.me.name;
+  r.adminLink.hidden = !can(PERM.MANAGE_USERS);
   r.meAvatar.replaceWith(avatar(state.me.name, state.me.id));
   r.newNote.addEventListener("click", createNote);
   r.search.addEventListener("input", () => {
@@ -220,8 +231,11 @@ async function openNote(id) {
   }
   if (location.hash !== `#/n/${id}`) return; // navigated away meanwhile
 
-  r.meta.textContent = meta.role === "owner" ? "You own this note" : `Shared by ${meta.ownerName}`;
-  r.del.hidden = meta.role !== "owner";
+  const manage = meta.role === "owner" || can(PERM.ALL_NOTES);
+  r.meta.textContent = meta.role === "owner" ? "You own this note"
+    : meta.role === "admin" ? `Owned by ${meta.ownerName} · you have access as an admin`
+    : `Shared by ${meta.ownerName}`;
+  r.del.hidden = !manage;
   r.back.addEventListener("click", () => (location.hash = "#/"));
   r.share.addEventListener("click", () => openShare(meta));
   r.del.addEventListener("click", async () => {
@@ -273,7 +287,7 @@ async function openShare(meta) {
   const r = render("tpl-share");
   document.body.append(r.root);
   r.root.addEventListener("close", () => r.root.remove());
-  const isOwner = meta.role === "owner";
+  const isOwner = meta.role === "owner" || can(PERM.ALL_NOTES); // may invite & remove people
   r.form.hidden = !isOwner;
   r.hint.textContent = isOwner
     ? "People you invite can view and edit this note in real time."
@@ -328,4 +342,119 @@ async function openShare(meta) {
   r.root.showModal();
   if (isOwner) r.form.email.focus();
   refresh();
+}
+
+// ---------- admin ----------
+function showAdmin() {
+  closeNote();
+  const shell = state.shell;
+  shell.root.classList.add("has-note");
+  const r = render("tpl-admin");
+  shell.main.replaceChildren(r.root);
+  renderList();
+  let tab = "users";
+  let seq = 0;
+
+  const showError = (msg) => { r.error.textContent = msg; r.error.hidden = !msg; };
+  const button = (label, cls, onClick) => {
+    const b = el("button", `btn small ${cls}`, label);
+    b.addEventListener("click", onClick);
+    return b;
+  };
+  const row = (lead, title, sub, actions) => {
+    const li = el("li");
+    const main = el("div", "main-col");
+    main.append(title, el("div", null, sub));
+    const act = el("div", "actions");
+    act.append(...actions);
+    if (lead) li.append(lead);
+    li.append(main, act);
+    return li;
+  };
+
+  const load = async () => {
+    const mine = ++seq;
+    showError("");
+    const q = encodeURIComponent(r.search.value.trim());
+    let items;
+    try {
+      items = await api("GET", `/api/admin/${tab}?q=${q}`);
+    } catch (e) {
+      if (e.status === 401) return signedOut();
+      return showError(e.message);
+    }
+    if (mine !== seq) return; // a newer search is in flight
+    if (!items.length) return r.rows.replaceChildren(el("li", "list-empty", "Nothing found."));
+    r.rows.replaceChildren(...items.map(tab === "users" ? userRow : noteRow));
+  };
+
+  const act = (fn) => async () => {
+    try { await fn(); load(); } catch (e) { showError(e.message); }
+  };
+
+  const userRow = (u) => {
+    const title = el("div", null, u.name);
+    if (u.userType !== "std") title.append(el("span", `badge ${u.userType}`, typeLabel(u.userType)));
+    const sub = `${u.email} · joined ${timeAgo(u.createdAt)} · ${u.ownedNotes} owned · ${u.sharedWith} shared with them`;
+    const self = u.id === state.me.id;
+    const actions = self ? [el("span", "role", "You")] : [
+      typeSelect(u),
+      button("Delete", "ghost danger", act(async () => {
+        if (!confirm(`Delete ${u.name} (${u.email})? Their ${u.ownedNotes} note(s) will be deleted for everyone.`)) return;
+        await api("DELETE", `/api/admin/users/${u.id}`);
+        loadNotes(); // their notes may have been in my list
+      })),
+    ];
+    return row(avatar(u.name, u.id), title, sub, actions);
+  };
+
+  const typeSelect = (u) => {
+    const sel = el("select", "type-select");
+    sel.setAttribute("aria-label", `User type for ${u.name}`);
+    for (const [value, label] of USER_TYPES) {
+      const o = el("option", null, label);
+      o.value = value;
+      o.selected = value === u.userType;
+      sel.append(o);
+    }
+    sel.addEventListener("change", act(async () => {
+      try {
+        await api("PATCH", `/api/admin/users/${u.id}`, { userType: sel.value });
+      } catch (e) {
+        sel.value = u.userType;
+        throw e;
+      }
+    }));
+    return sel;
+  };
+
+  const noteRow = (n) => {
+    const title = el("div", null, n.title || "Untitled");
+    const sub = `${n.ownerName} (${n.ownerEmail}) · ${n.editors} editor${n.editors === 1 ? "" : "s"} · ${timeAgo(n.updatedAt)}`;
+    const open = el("a", "btn small ghost", "Open");
+    open.href = `#/n/${n.id}`;
+    return row(null, title, sub, [
+      open,
+      button("Delete", "ghost danger", act(async () => {
+        if (!confirm(`Delete "${n.title || "Untitled"}" for everyone? This can't be undone.`)) return;
+        await api("DELETE", `/api/notes/${n.id}`);
+        state.notes = state.notes.filter((x) => x.id !== n.id);
+        renderList();
+      })),
+    ]);
+  };
+
+  const select = (t) => {
+    tab = t;
+    r.tabUsers.classList.toggle("active", t === "users");
+    r.tabNotes.classList.toggle("active", t === "notes");
+    r.search.placeholder = t === "users" ? "Search name or email" : "Search title or owner";
+    load();
+  };
+  r.tabUsers.addEventListener("click", () => select("users"));
+  r.tabNotes.addEventListener("click", () => select("notes"));
+  r.back.addEventListener("click", () => (location.hash = "#/"));
+  let t;
+  r.search.addEventListener("input", () => { clearTimeout(t); t = setTimeout(load, 200); });
+  select("users");
 }
