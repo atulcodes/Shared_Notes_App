@@ -170,6 +170,9 @@ export class NoteSession {
 
   sendSnapshot() {
     if (!this.canEdit || !this.synced || !this.dirtySinceSnapshot || this.inflight > 0 || this.queue.length > 0) return;
+    // The server may already be closing the socket (e.g. the note was just
+    // deleted); sending then fails and only logs an error in the browser.
+    if (this.ws?.readyState !== WebSocket.OPEN) return;
     if (this.seenSeq <= this.snapshotSeq) return;
     const state = Y.encodeStateAsUpdate(this.doc);
     this.ws.send(JSON.stringify({

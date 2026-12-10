@@ -7,7 +7,7 @@
 | | |
 |---|---|
 | Status | v1 implemented |
-| Last updated | 2026-12-10 (deploy role trusts the repo's ID-based OIDC identity) |
+| Last updated | 2026-12-11 (no snapshot sent on a closing socket) |
 | Repo | https://github.com/atulcodes/Shared_Notes_App |
 
 ---
@@ -874,6 +874,13 @@ production they are JSON lines on stdout, collected by CloudWatch Logs.
 | 2026-12-10 | The deploy role trusts the ID-based OIDC `sub` (`repo:owner@ID/repo@ID:environment:production`) | It's what this repository presents. The numeric IDs never change, so renaming the repo or account can't hand the role to a new repo with the old name |
 
 ## 13. Changelog
+
+* **2026-12-11.** Fix: leaving a note right after its connection closed
+  (for example deleting it straight after typing) tried to send the final
+  compaction snapshot on the closing WebSocket, which logged a browser
+  error and failed the UI test in CI now and then. `sendSnapshot` now
+  sends only on an open socket, like `flush` (§5.4); the server compacts
+  on a later session as before.
 
 * **2026-12-10.** Deploy: the workflow prints the OIDC identity it
   presents (the token's `sub`, `aud` and `iss` claims and the role ARN,
