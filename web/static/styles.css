@@ -27,6 +27,10 @@
 html, body, #app { height: 100%; margin: 0; }
 body { background: var(--bg); color: var(--text); font: 15px/1.5 var(--font); -webkit-font-smoothing: antialiased; }
 [hidden] { display: none !important; }
+/* A message slot keeps its line when empty, so showing a message doesn't
+   push the rest of the screen around. */
+.slot { min-height: 1.5em; }
+.slot[hidden] { display: block !important; visibility: hidden; }
 ::selection { background: var(--accent-soft); color: var(--text); }
 a { color: inherit; }
 .muted { color: var(--muted); }
@@ -71,7 +75,9 @@ label input:focus, .search:focus, .share-form input:focus { border-color: var(--
 
 /* auth */
 .auth {
-  min-height: 100%; display: grid; place-items: center; padding: 24px;
+  /* Anchored to the top, not centred: when a message makes the card taller
+     it grows downwards and nothing above it moves. */
+  min-height: 100%; display: grid; justify-items: center; align-items: start; padding: max(24px, 10vh) 24px 24px;
   background: radial-gradient(60rem 30rem at 15% 0%, var(--accent-soft), transparent 70%), var(--bg);
 }
 .auth-card {
@@ -90,15 +96,20 @@ label input:focus, .search:focus, .share-form input:focus { border-color: var(--
 .forgot { justify-self: end; margin-top: -8px; font-size: 13px; color: var(--muted); text-decoration: none; }
 .forgot:hover { color: var(--text); text-decoration: underline; }
 .hint { margin: -8px 0 0; color: var(--muted); font-size: 12px; }
-.field-status { margin: -8px 0 0; min-height: 18px; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; font-size: 12px; color: var(--muted); }
-.field-status .icon { font-weight: 700; }
+/* Fixed height whatever it says: one line of text, then one row of
+   suggestions that scrolls sideways rather than wrapping. */
+.field-status { margin: -8px 0 0; height: 48px; display: grid; grid-template-rows: 18px 26px; row-gap: 4px; font-size: 12px; color: var(--muted); }
+.field-status .line { margin: 0; display: flex; align-items: center; gap: 6px; min-width: 0; white-space: nowrap; }
+.field-status .text { overflow: hidden; text-overflow: ellipsis; }
+.field-status .icon { font-weight: 700; flex: none; }
 .field-status .icon:empty { display: none; }
 .field-status[data-state=ok] { color: var(--ok); }
 .field-status[data-state=taken], .field-status[data-state=invalid] { color: var(--danger); }
 .field-status[data-state=checking] .icon { animation: status-pulse 1s ease-in-out infinite; }
-.field-status .suggestions { display: contents; }
+.field-status .suggestions { display: flex; align-items: center; gap: 6px; min-width: 0; overflow-x: auto; scrollbar-width: none; white-space: nowrap; }
+.field-status .suggestions::-webkit-scrollbar { display: none; }
 .field-status .suggestions > span { color: var(--muted); }
-.suggestion { font: inherit; font-size: 12px; font-weight: 500; padding: 2px 9px; border-radius: 999px; border: 1px solid var(--line); background: var(--panel); color: var(--text); cursor: pointer; }
+.suggestion { flex: none; font: inherit; font-size: 12px; font-weight: 500; padding: 2px 9px; border-radius: 999px; border: 1px solid var(--line); background: var(--panel); color: var(--text); cursor: pointer; }
 .suggestion:hover { border-color: var(--ok); color: var(--ok); }
 .suggestion:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 label input[data-check=ok] { border-color: var(--ok); }
@@ -129,7 +140,7 @@ label input[data-check=taken], label input[data-check=invalid] { border-color: v
 .empty p { margin: 0; }
 
 /* editor */
-.editor { height: 100%; display: flex; flex-direction: column; }
+.editor { height: 100%; display: flex; flex-direction: column; position: relative; }
 .toolbar { display: flex; align-items: center; gap: 8px; padding: 10px 20px; border-bottom: 1px solid var(--line); }
 .toolbar .back { display: none; }
 .status { font-size: 13px; color: var(--muted); margin-right: auto; display: inline-flex; align-items: center; gap: 7px; }
@@ -150,7 +161,9 @@ label input[data-check=taken], label input[data-check=invalid] { border-color: v
 .title { border: 0; outline: 0; background: transparent; caret-color: var(--accent); font-size: 30px; font-weight: 650; letter-spacing: -.02em; padding: 0; }
 .meta { font-size: 12px; margin: 6px 0 18px; }
 .body { flex: 1; border: 0; outline: 0; background: transparent; caret-color: var(--accent); resize: none; font-size: 16px; line-height: 1.7; padding: 0; min-height: 200px; }
-.banner { margin: 0; padding: 10px 20px; background: var(--accent-soft); border-top: 1px solid var(--line); font-size: 13px; text-align: center; }
+/* Floats over the bottom edge so the note doesn't resize under the cursor. */
+.editor:has(> .banner:not([hidden])) .paper { padding-bottom: 64px; } /* last lines stay reachable */
+.banner { position: absolute; left: 0; right: 0; bottom: 0; margin: 0; padding: 10px 20px; background: var(--accent-soft); border-top: 1px solid var(--line); font-size: 13px; text-align: center; }
 
 .avatar {
   width: 26px; height: 26px; border-radius: 50%; display: inline-grid; place-items: center; flex: none;
@@ -188,7 +201,8 @@ label input[data-check=taken], label input[data-check=invalid] { border-color: v
 .type-select { font: inherit; font-size: 13px; color: inherit; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 4px 8px; cursor: pointer; }
 
 /* dialog */
-.dialog { border: 1px solid var(--line); border-radius: 14px; padding: 20px; width: min(440px, calc(100% - 32px)); background: var(--panel); color: var(--text); }
+/* Top-anchored (not centred) so a message grows it downwards only. */
+.dialog { margin: 12vh auto auto; border: 1px solid var(--line); border-radius: 14px; padding: 20px; width: min(440px, calc(100% - 32px)); background: var(--panel); color: var(--text); }
 .dialog::backdrop { background: rgb(40 25 12 / .35); }
 .dialog { box-shadow: 0 20px 50px rgb(40 25 12 / .18); }
 .dialog-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; }

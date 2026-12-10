@@ -14,8 +14,8 @@ async function newUser(label) {
   const page = await ctx.newPage();
   page.on("pageerror", (e) => problems.push(`${label}: page error: ${e.message}`));
   page.on("console", (m) => {
-    // Expected rejections (signed out, not activated, cooldown) are logged by the browser itself.
-    if (m.type() === "error" && !/status of (401|403|429)/.test(m.text())) problems.push(`${label}: console: ${m.text()}`);
+    // Expected rejections (invalid form, signed out, not activated, cooldown) are logged by the browser itself.
+    if (m.type() === "error" && !/status of (400|401|403|429)/.test(m.text())) problems.push(`${label}: console: ${m.text()}`);
   });
   page.setDefaultTimeout(10000);
   return { ctx, page, username: `${label}_${run}`, email: `${label}-${run}@example.com`, password: "password123" };
@@ -88,20 +88,28 @@ console.log("✓ register → can't sign in until activated → activate from em
   const field = c.page.getByLabel("Username", { exact: true });
   const status = c.page.locator("#username-status");
   await status.filter({ hasText: "3–32 characters" }).waitFor(); // hint before typing
+  // Nothing below may move when messages appear (layout shift).
+  const tops = () => c.page.evaluate(() =>
+    [...document.querySelectorAll(".auth-card input, .auth-card .btn.primary")].map((e) => Math.round(e.getBoundingClientRect().top)).join());
+  const before = await tops();
   await field.pressSequentially(ada.username.toUpperCase(), { delay: 20 }); // case-insensitive: still taken
   await status.filter({ hasText: `@${ada.username} is already taken` }).waitFor();
   assert.equal(await field.getAttribute("aria-invalid"), "true", "taken marks the field invalid");
   const chips = status.locator(".suggestion");
   assert.ok((await chips.count()) >= 1, "a taken name offers free alternatives");
+  assert.equal(await tops(), before, "the taken message and suggestions don't move the form");
   const pick = (await chips.first().textContent()).slice(1);
   await chips.first().click();
   assert.equal(await field.inputValue(), pick, "a suggestion fills the field");
   await status.filter({ hasText: `@${pick} is available` }).waitFor();
   await field.fill("_no");
   await status.filter({ hasText: "Start with a letter or a number" }).waitFor();
+  await c.page.getByRole("button", { name: "Create account" }).click();
+  await c.page.locator(".error:not([hidden])").waitFor();
+  assert.equal(await tops(), before, "a submit error doesn't move the form");
   await c.ctx.close();
 }
-console.log("✓ username availability: hint, taken (any case) with suggestions, pick one, invalid format");
+console.log("✓ username availability: hint, taken (any case) with suggestions, pick one, invalid format; no layout shift");
 
 // ---- theme switch: System → Light → Dark → System, remembered ----
 {

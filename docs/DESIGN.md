@@ -7,7 +7,7 @@
 | | |
 |---|---|
 | Status | v1 implemented |
-| Last updated | 2026-12-10 (theme switch: System, Light, Dark) |
+| Last updated | 2026-12-10 (no layout shift when messages appear) |
 | Repo | https://github.com/atulcodes/Shared_Notes_App |
 
 ---
@@ -110,6 +110,13 @@ flowchart LR
     fields get it without extra code. It also replaces every
     `[data-ref=themeSlot]` with the theme button
     (`views/theme-switch.js`)
+  * **No layout shift:** messages never move what the user is looking
+    at. Error lines are `.slot`s that keep their space when empty; the
+    username status has a fixed height (one line of text, one
+    non-wrapping row of suggestion chips, showing only whole chips); on
+    the sign-in screens errors sit below the button; the auth card and
+    dialogs are top-anchored so they only grow downwards; the editor
+    banner floats over the bottom edge. The UI test checks this
   * **Theme:** `theme-boot.js` (a classic script in `<head>`) applies the
     saved choice before the first paint; `theme.js` stores it in
     `localStorage` (`theme` = `light` or `dark`; absent = follow the OS)
@@ -785,6 +792,7 @@ production they are JSON lines on stdout, collected by CloudWatch Logs.
 | 2026-12-10 | Admin access to private notes is logged, not blocked | "Admin has all permissions" was the requirement; the audit log gives accountability |
 | 2026-12-10 | Live username availability checked by the server, not by rules copied into the browser | One source of truth for the format and messages; the form just debounces and displays. Suggestions are checked in the same query, so every one offered is free |
 | 2026-12-10 | Availability check allowed despite revealing that a username exists | Usernames are already public: sharing is by username and registering a taken one says so. The separate rate limit keeps it from being a fast enumeration tool |
+| 2026-12-10 | Reserve space for messages and anchor cards to the top, instead of inserting messages into the flow | The user's request: fields and buttons jumped when an error or suggestions appeared, and a vertically centred card moved at both edges. Reserved slots cost one line of spacing; growth, when unavoidable, only happens below what the user is using |
 | 2026-12-10 | Theme choice (System, Light, Dark) stored in the browser, not in the database | It is a per-device display preference, needed before sign-in and before the first paint (no flash). The server stores nothing it doesn't need (normalised-schema rule) |
 | 2026-12-10 | Colours as CSS `light-dark()` pairs driven by `color-scheme` | Each colour is written once for both themes, and form controls and scrollbars follow the same choice. A theme override is one `color-scheme` line rather than a duplicated palette |
 | 2026-12-10 | Two environments: local (docker compose) and production (AWS Mumbai); no staging | The user's request. Local already mirrors production's stack (Postgres, SMTP via Mailpit); a staging copy would double the AWS bill for a small app |
@@ -796,6 +804,11 @@ production they are JSON lines on stdout, collected by CloudWatch Logs.
 
 ## 13. Changelog
 
+* **2026-12-10.** No layout shift: error and status messages, username
+  suggestions and the editor banner no longer move fields or buttons.
+  Sign-in screen errors moved below the button; the auth card and dialogs
+  are top-anchored; the username-chars message is shorter so it fits on
+  one line.
 * **2026-12-10.** Dark mode you can choose: a theme button (on the sign-in
   screens and in the sidebar footer) cycles System → Light → Dark. The
   choice is remembered per browser, applied before the first paint and

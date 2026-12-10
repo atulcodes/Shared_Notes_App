@@ -28,6 +28,7 @@ export function attachUsernameCheck(r) {
     input.setAttribute("aria-invalid", String(state === "taken" || state === "invalid"));
     r.usernameIcon.textContent = ICONS[state];
     r.usernameText.textContent = text;
+    r.usernameText.title = text; // the line is cut short if it doesn't fit
     r.usernameSuggestions.replaceChildren();
     if (!suggestions.length) return;
     r.usernameSuggestions.append(el("span", "", "Try:"));
@@ -41,6 +42,12 @@ export function attachUsernameCheck(r) {
         check();
       });
       r.usernameSuggestions.append(chip);
+    }
+    // One row, never wrapped: drop the chips that don't fit whole (a
+    // half-visible chip looks broken), keeping at least one.
+    const row = r.usernameSuggestions;
+    while (row.scrollWidth > row.clientWidth && row.querySelectorAll(".suggestion").length > 1) {
+      row.lastElementChild.remove();
     }
   }
 

@@ -22,7 +22,7 @@
           <label data-ref="usernameRow">Username
             <input name="username" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="32">
           </label>
-          <p class="field-status" id="username-status" data-ref="usernameStatus" hidden><span class="icon" data-ref="usernameIcon" aria-hidden="true"></span><span data-ref="usernameText" aria-live="polite"></span><span class="suggestions" data-ref="usernameSuggestions"></span></p>
+          <div class="field-status" id="username-status" data-ref="usernameStatus" hidden><p class="line"><span class="icon" data-ref="usernameIcon" aria-hidden="true"></span><span class="text" data-ref="usernameText" aria-live="polite"></span></p><div class="suggestions" data-ref="usernameSuggestions"></div></div>
           <label data-ref="nameRow" hidden>Display name (optional)
             <input name="name" autocomplete="name" maxlength="80">
           </label>
@@ -34,10 +34,10 @@
             <input name="password" type="password" autocomplete="current-password" maxlength="72">
           </label>
           <a class="forgot" data-ref="forgotLink" href="#/forgot">Forgot password?</a>
-          <p class="error" data-ref="error" hidden></p>
-          <button type="button" class="btn block" data-ref="resend" hidden>Send a new activation link</button>
           <p class="notice" data-ref="notice" role="status" hidden></p>
           <button class="btn primary block" data-ref="submit">Sign in</button>
+          <p class="error slot" data-ref="error" role="alert" hidden></p>
+          <button type="button" class="btn block" data-ref="resend" hidden>Send a new activation link</button>
         </form>
         <p class="switch muted"><span data-ref="switchText"></span> <a data-ref="switchLink"></a></p>
       </div>
@@ -103,7 +103,7 @@
       </header>
       <div class="admin-body">
         <input class="search" data-ref="search" type="search" placeholder="Search" aria-label="Search">
-        <p class="error" data-ref="error" hidden></p>
+        <p class="error slot" data-ref="error" role="alert" hidden></p>
         <ul class="rows" data-ref="rows"></ul>
       </div>
     </section>
@@ -123,7 +123,7 @@
         </select>
         <button class="btn primary">Invite</button>
       </form>
-      <p class="error" data-ref="error" hidden></p>
+      <p class="error slot" data-ref="error" role="alert" hidden></p>
       <p class="muted small" data-ref="hint"></p>
       <ul class="people" data-ref="people"></ul>
     </dialog>
@@ -143,7 +143,7 @@
           <input name="password" type="password" autocomplete="current-password" maxlength="72" required>
         </label>
         <p class="muted small" data-ref="current"></p>
-        <p class="error" data-ref="error" hidden></p>
+        <p class="error slot" data-ref="error" role="alert" hidden></p>
         <button class="btn primary block" data-ref="submit">Send confirmation link</button>
       </form>
       <p class="notice" data-ref="notice" role="status" hidden></p>

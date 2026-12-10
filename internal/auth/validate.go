@@ -41,7 +41,7 @@ func usernameProblem(u string) string {
 	case u == "":
 		return "Choose a username"
 	case !usernameCharsRe.MatchString(u):
-		return "Use only a–z, 0–9, dots (.), dashes (-) and underscores (_)"
+		return "Only a–z, 0–9, dots, dashes and underscores"
 	case u[0] == '.' || u[0] == '_' || u[0] == '-':
 		return "Start with a letter or a number"
 	case len(u) < minUsernameLen:
