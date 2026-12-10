@@ -1,6 +1,7 @@
 #!/usr/bin/env sh
 # Runs the end-to-end collaboration test in a throwaway Node container against
-# a server on the host (start it first: docker compose up -d --build).
+# a server on the host. Start it first with:
+#   AUTH_RATE_PER_MIN=1000 ADMIN_EMAILS=admin-e2e@example.com docker compose up -d --build
 # collab.js imports "/vendor/yjs.mjs" (a browser path), so the web client is
 # mounted at / inside the container.
 set -eu

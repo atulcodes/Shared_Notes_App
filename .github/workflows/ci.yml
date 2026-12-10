@@ -25,7 +25,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Start app + Postgres
         run: |
-          AUTH_RATE_PER_MIN=1000 docker compose up -d --build --wait
+          AUTH_RATE_PER_MIN=1000 ADMIN_EMAILS=admin-e2e@example.com docker compose up -d --build --wait
           timeout 60 sh -c 'until curl -sf localhost:8080/healthz; do sleep 1; done'
       - name: End-to-end collaboration test
         run: ./test/e2e/run.sh

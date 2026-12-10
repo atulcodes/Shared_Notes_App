@@ -131,6 +131,56 @@ assert.equal(entry.title, "Team plan");
 assert.equal(entry.role, "editor");
 console.log("✓ state persisted, title/preview projected to note list");
 
+// ---- admin ----
+// The server must run with ADMIN_EMAILS=admin-e2e@example.com (see run.sh).
+const ADMIN_EMAIL = "admin-e2e@example.com";
+let adm = await call("POST", "/api/auth/register", null, { email: ADMIN_EMAIL, name: "Admin", password: "password123" });
+if (adm.status === 409) adm = await call("POST", "/api/auth/login", null, { email: ADMIN_EMAIL, password: "password123" });
+assert.equal(adm.body.userType, "admin", "ADMIN_EMAILS user must be an admin");
+assert.deepEqual([...adm.body.permissions].sort(), ["notes:all", "users:manage"]);
+assert.equal(users[0].userType, "std", "new users default to std");
+assert.deepEqual(users[0].permissions, []);
+const admin = { ...adm.body, cookie: adm.cookie };
+
+assert.equal((await call("GET", "/api/admin/users", users[2].cookie)).status, 403, "non-admins can't use admin API");
+const asAdmin = await call("GET", `/api/notes/${noteId}`, admin.cookie);
+assert.equal(asAdmin.status, 200, "admin can open any note");
+assert.equal(asAdmin.body.role, "admin");
+
+const adminSession = open(noteId, admin);
+await until(() => adminSession.ev.synced, "admin live sync");
+adminSession.s.body.insert(0, "[admin] ");
+await until(() => adminSession.ev.status === "Saved", "admin edit saved");
+adminSession.s.close();
+await sleep(300);
+const check = open(noteId, users[3]);
+await until(() => check.ev.synced, "editor resync");
+assert.ok(check.s.body.toString().startsWith("[admin] "), "admin edit visible to editors");
+check.s.close();
+
+assert.equal((await call("POST", `/api/notes/${noteId}/collaborators`, admin.cookie, { email: outsider.email })).status, 201, "admin can share any note");
+assert.equal((await call("GET", `/api/notes/${noteId}`, outsider.cookie)).status, 200);
+const allNotes = (await call("GET", "/api/admin/notes?q=Team%20plan", admin.cookie)).body;
+assert.ok(allNotes.some((n) => n.id === noteId), "admin note search");
+
+const setType = (id, userType) => call("PATCH", `/api/admin/users/${id}`, admin.cookie, { userType });
+assert.equal((await setType(users[5].id, "premium")).body.userType, "premium");
+assert.equal((await call("GET", "/api/me", users[5].cookie)).body.userType, "premium", "type change is immediate");
+assert.equal((await call("GET", "/api/admin/users", users[5].cookie)).status, 403, "premium is not admin");
+assert.equal((await setType(users[5].id, "admin")).status, 200);
+assert.equal((await call("GET", "/api/admin/users", users[5].cookie)).status, 200, "promoted user is admin immediately");
+assert.equal((await setType(users[5].id, "std")).status, 200);
+assert.equal((await call("GET", "/api/admin/users", users[5].cookie)).status, 403, "demotion is immediate");
+assert.equal((await setType(users[5].id, "root")).status, 400, "unknown type rejected");
+assert.equal((await setType(admin.id, "premium")).status, 400, "can't demote self");
+assert.equal((await call("DELETE", `/api/admin/users/${admin.id}`, admin.cookie)).status, 400, "can't delete self");
+
+const { body: { id: otherNote } } = await call("POST", "/api/notes", users[4].cookie, {});
+assert.equal((await call("DELETE", `/api/admin/users/${users[4].id}`, admin.cookie)).status, 204);
+assert.equal((await call("GET", "/api/me", users[4].cookie)).status, 401, "deleted user's session is gone");
+assert.equal((await call("GET", `/api/notes/${otherNote}`, admin.cookie)).status, 404, "deleted user's notes are gone");
+console.log("✓ admin: open/edit/share any note, list, promote/demote, guards, delete user");
+
 // ---- delete ----
 assert.equal((await call("DELETE", `/api/notes/${noteId}`, users[2].cookie)).status, 403, "editor cannot delete");
 assert.equal((await call("DELETE", `/api/notes/${noteId}`, owner.cookie)).status, 204);
