@@ -148,6 +148,33 @@ await ada.page.locator(".status", { hasText: "Saved" }).waitFor();
 await ada.page.locator(".note-item.active .t", { hasText: "Engine plans" }).waitFor(); // debounced refresh
 console.log("✓ create note, autosave, sidebar updates");
 
+// ---- resizable sidebar: drag, keyboard, double-click reset, remembered ----
+{
+  const page = ada.page;
+  const width = () => page.locator(".sidebar").evaluate((e) => Math.round(e.getBoundingClientRect().width));
+  const handle = page.getByRole("separator", { name: "Resize sidebar" });
+  assert.equal(await width(), 280, "default width");
+  const box = await handle.boundingBox();
+  await page.mouse.move(box.x + box.width / 2, box.y + 200);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width / 2 + 120, box.y + 200, { steps: 5 });
+  await page.mouse.up();
+  assert.equal(await width(), 400, "dragging widens it");
+  await page.reload();
+  await page.locator(".sidebar").waitFor();
+  assert.equal(await width(), 400, "the width is remembered");
+  await handle.focus();
+  await page.keyboard.press("Home");
+  assert.equal(await width(), 200, "Home: narrowest");
+  await page.keyboard.press("ArrowRight");
+  assert.equal(await width(), 216, "arrow keys step it");
+  await page.mouse.move(box.x - 5000, box.y); // drag far left: clamped
+  await handle.dblclick();
+  assert.equal(await width(), 280, "double-click resets it");
+  assert.equal(await page.evaluate(() => localStorage.getItem("sidebarWidth")), null, "the default isn't stored");
+}
+console.log("✓ resizable sidebar: drag, remembered, keyboard, double-click reset");
+
 // ---- share by username, view only ----
 await ada.page.getByRole("button", { name: "Share" }).click();
 await ada.page.getByLabel("Username to share with").fill(`@${bob.username}`);

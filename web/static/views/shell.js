@@ -5,10 +5,12 @@ import { PERM, can, state } from "/state.js";
 import { openChangeEmail } from "/views/email.js";
 import { createNote, loadNotes, renderList } from "/views/list.js";
 import { signOut } from "/views/session.js";
+import { makeSidebarResizable } from "/views/sidebar-resize.js";
 
 export function showShell() {
   const r = render("tpl-shell");
   state.shell = r;
+  makeSidebarResizable(r);
   r.meName.textContent = state.me.name;
   r.adminLink.hidden = !can(PERM.MANAGE_USERS);
   r.changeEmail.addEventListener("click", openChangeEmail);

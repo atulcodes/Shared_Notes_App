@@ -7,7 +7,7 @@
 | | |
 |---|---|
 | Status | v1 implemented |
-| Last updated | 2026-12-10 (no layout shift when messages appear) |
+| Last updated | 2026-12-10 (resizable sidebar) |
 | Repo | https://github.com/atulcodes/Shared_Notes_App |
 
 ---
@@ -117,6 +117,13 @@ flowchart LR
     the sign-in screens errors sit below the button; the auth card and
     dialogs are top-anchored so they only grow downwards; the editor
     banner floats over the bottom edge. The UI test checks this
+  * **Resizable sidebar** (`views/sidebar-resize.js`): drag its right
+    edge (200–520 px, never more than half the window), or focus the
+    handle (`role="separator"`) and use ←/→ (Shift for bigger steps),
+    Home/End; double-click resets to 280 px. The width is kept in
+    `localStorage` (`sidebarWidth`, absent = default) and applied as the
+    `--sidebar-w` custom property. Hidden on small screens, where the
+    sidebar is full width
   * **Theme:** `theme-boot.js` (a classic script in `<head>`) applies the
     saved choice before the first paint; `theme.js` stores it in
     `localStorage` (`theme` = `light` or `dark`; absent = follow the OS)
@@ -792,6 +799,7 @@ production they are JSON lines on stdout, collected by CloudWatch Logs.
 | 2026-12-10 | Admin access to private notes is logged, not blocked | "Admin has all permissions" was the requirement; the audit log gives accountability |
 | 2026-12-10 | Live username availability checked by the server, not by rules copied into the browser | One source of truth for the format and messages; the form just debounces and displays. Suggestions are checked in the same query, so every one offered is free |
 | 2026-12-10 | Availability check allowed despite revealing that a username exists | Usernames are already public: sharing is by username and registering a taken one says so. The separate rate limit keeps it from being a fast enumeration tool |
+| 2026-12-10 | Sidebar width set through the CSSOM (`style.setProperty("--sidebar-w")`) | The CSP (`style-src 'self'`) forbids `style=""` markup but not the CSSOM, and one custom property keeps the layout itself in `styles.css`. Stored per browser like the theme: a display preference the server doesn't need |
 | 2026-12-10 | Reserve space for messages and anchor cards to the top, instead of inserting messages into the flow | The user's request: fields and buttons jumped when an error or suggestions appeared, and a vertically centred card moved at both edges. Reserved slots cost one line of spacing; growth, when unavoidable, only happens below what the user is using |
 | 2026-12-10 | Theme choice (System, Light, Dark) stored in the browser, not in the database | It is a per-device display preference, needed before sign-in and before the first paint (no flash). The server stores nothing it doesn't need (normalised-schema rule) |
 | 2026-12-10 | Colours as CSS `light-dark()` pairs driven by `color-scheme` | Each colour is written once for both themes, and form controls and scrollbars follow the same choice. A theme override is one `color-scheme` line rather than a duplicated palette |
@@ -804,6 +812,8 @@ production they are JSON lines on stdout, collected by CloudWatch Logs.
 
 ## 13. Changelog
 
+* **2026-12-10.** Resizable sidebar: drag its edge, or use the keyboard on
+  the handle; double-click resets. Remembered per browser.
 * **2026-12-10.** No layout shift: error and status messages, username
   suggestions and the editor banner no longer move fields or buttons.
   Sign-in screen errors moved below the button; the auth card and dialogs
