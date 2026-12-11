@@ -7,7 +7,7 @@
 | | |
 |---|---|
 | Status | v1 implemented |
-| Last updated | 2026-12-11 (no snapshot sent on a closing socket) |
+| Last updated | 2026-12-11 (email: DMARC and a custom MAIL FROM domain) |
 | Repo | https://github.com/atulcodes/Shared_Notes_App |
 
 ---
@@ -874,6 +874,12 @@ production they are JSON lines on stdout, collected by CloudWatch Logs.
 | 2026-12-10 | The deploy role trusts the ID-based OIDC `sub` (`repo:owner@ID/repo@ID:environment:production`) | It's what this repository presents. The numeric IDs never change, so renaming the repo or account can't hand the role to a new repo with the old name |
 
 ## 13. Changelog
+
+* **2026-12-11.** Email deliverability: the sending domain now has a
+  DMARC record (`p=none`) and an SES custom MAIL FROM domain
+  (`mail.<domain>`, with its MX and SPF records), alongside Easy DKIM, so
+  activation and reset emails pass the checks Gmail and Yahoo expect.
+  DEPLOY_AWS.md Part 4b, step 1.
 
 * **2026-12-11.** Fix: leaving a note right after its connection closed
   (for example deleting it straight after typing) tried to send the final

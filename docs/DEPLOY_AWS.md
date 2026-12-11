@@ -339,6 +339,21 @@ it's opened), a **confirmation link** when someone changes their email, and
      provider.
    * Wait for the identity status to become **Verified**, usually a few
      minutes.
+   * **Keep the emails out of spam.** Gmail and Yahoo expect a DMARC
+     record, and a custom MAIL FROM domain makes the bounce address match
+     your domain too:
+     * Open the identity → **Custom MAIL FROM domain** → **Edit** → tick
+       **Use a custom MAIL FROM domain**, enter `mail`
+       (making `mail.yourdomain.in`), behaviour on MX failure **Use
+       default MAIL FROM domain**, tick **Publish DNS records to Route 53**
+       → **Save**. That adds an MX and an SPF (TXT) record for
+       `mail.yourdomain.in`. Wait for its status to be **Successful**.
+     * In **Route 53** → your hosted zone → **Create record**: name
+       `_dmarc`, type **TXT**, value `"v=DMARC1; p=none;"` → **Create
+       records**. `p=none` only declares the policy; it never blocks mail.
+     * Outside Route 53, add the same three records at your DNS provider:
+       `mail` MX `10 feedback-smtp.ap-south-1.amazonses.com`, `mail` TXT
+       `"v=spf1 include:amazonses.com ~all"`, and the `_dmarc` TXT above.
 
    > No domain yet? Create an **Email address** identity instead and click
    > the link SES emails you. Use that address as `MAIL_FROM`. In the
