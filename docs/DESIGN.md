@@ -7,7 +7,7 @@
 | | |
 |---|---|
 | Status | v1 implemented |
-| Last updated | 2026-12-11 (email: DMARC and a custom MAIL FROM domain) |
+| Last updated | 2026-12-11 (home page for signed-out visitors) |
 | Repo | https://github.com/atulcodes/Shared_Notes_App |
 
 ---
@@ -102,7 +102,17 @@ flowchart LR
   (nil discards), injected by `main.go`.
 * **Front end modules** (`web/static`):
   * `app.js`: the entry point and router
-  * **Landing (`#/`):** there is no empty "select a note" screen. Signing
+  * **Home page (`#/`, signed out):** `views/landing.js` shows
+    `tpl-landing`, a static page that presents the app: a hero with an
+    HTML/CSS mock-up of a shared note (live cursors, presence, "Saved"),
+    eight feature cards, three "how it works" steps and a closing call to
+    action, all linking to `#/register` or `#/login`. It uses the palette
+    variables, so it follows light and dark, and it stacks to one column on
+    phones (feature cards put the icon beside the text there). The typing
+    animation stops under `prefers-reduced-motion`. Every other signed-out
+    route still opens the sign-in screen, whose heading is "Sign in" (no
+    "Welcome back" for first-time visitors) and whose logo links home.
+  * **Landing (`#/`, signed in):** there is no empty "select a note" screen. Signing
     in, or any visit to `#/` (Back from admin, after deleting a note),
     opens the most recently edited note in the user's list, their own or
     shared with them (`shell.js` `openLatestNote`). With no notes, it
@@ -155,8 +165,8 @@ flowchart LR
   * `router.js`: navigation
   * `live.js`: owns the open note session
   * `collab.js`: Yjs sync
-  * `views/`: one module per screen (`auth`, `shell`, `list`, `editor`,
-    `share`, `admin`, `email`, `session`, `save-status`). Auth screens and admin tabs are data
+  * `views/`: one module per screen (`landing`, `auth`, `shell`, `list`,
+    `editor`, `share`, `admin`, `email`, `session`, `save-status`). Auth screens and admin tabs are data
     tables (`AUTH_MODES`, `TABS`), so new ones are added as entries.
 * **No build step for the front end.** It is vanilla ES modules. Yjs is
   vendored as a single ESM file (`web/static/vendor/yjs.mjs`), so there is no
@@ -792,7 +802,7 @@ production they are JSON lines on stdout, collected by CloudWatch Logs.
 | Unit | Hub ordering, the 10-user cap, compaction rules, kick, failed-write handling, 10 goroutines × 50 concurrent updates in identical order; the RBAC grants table. Password reset with fake store and sender: link, expiry, hashed storage, unknown emails, cooldown, weak passwords. Activation and email change with fakes: hashed tokens, single use, cooldown, the new email applied only on confirmation, superseded change links refused, a second account refused, admin only on verification. Sign-in refused until activation. View-only clients refused by the hub (updates and snapshots) and promoted live. Logging: context attributes, level filtering, config validation. Validators. Email building (encoding, header injection). `SMTPSender` against an in-process SMTP server | `go test -race ./...` |
 | End-to-end | Runs the **real browser sync code** (`collab.js` + Yjs) in Node against the running stack. Covers activation (no session at registration, `not_activated` only with the right password, resend needs the password, cooldown), register, login, sharing by username only (not email, not unactivated accounts) and authorization; 10 live editors with the 11th refused; 400 concurrent inserts with none lost; concurrent inserts and deletes converging; revoking a live editor; persistence and compaction with a ≤200-character preview; **view-only sharing** (live view, promote and demote while connected, a forged edit refused with 4003); delete. RBAC: default `std` type, admin bootstrap, an admin opening, editing and sharing an unshared note, the admin APIs refused to std and premium users, immediate type changes, lockout guards, deleting a user along with their notes. Accounts: case-insensitive username login, email not accepted as a login, duplicate username, username format, collaborators never seeing emails. Email squatting: a squatter and the owner both registering one email, only the owner activating, the squatter's link refused with 409 and their account never activating, reset going only to the activated account. Change email: needs the password, nothing changes until the new address confirms, cooldown. Forgot/reset through **Mailpit**: identical responses for unknown emails, the username reminder, cooldown, bad, weak and reused tokens, old sessions revoked | `./test/e2e/run.sh`, with the server started with `ADMIN_EMAILS=admin-e2e@example.com` |
 | Unit (services) | `notes.Service` (manage rules, share normalisation and roles, `CanEdit`, role changes applied live, unshare kicks) and `admin.Service` (self-demotion and self-deletion guards, kicks on demotion and deletion) with fake stores; `auth.Accounts` registration and authentication; `apperr` kinds | `go test -race ./...` |
-| Browser | Real Chromium (Playwright) against the running stack. Covers registering through the form, sign-in refused until activation and the resend button, activating from the email, creating a note with autosave, sharing by @username as **Can view** (read-only editor updating live) with emails hidden, switching to **Can edit** with the open editor unlocking, live co-editing in two browsers with presence, changing email through the confirmation link, forgot to reset to sign-in, no admin UI for std users, and the admin panel (emails visible to admins, notes search, opening any note). Fails on any console, page or CSP error | `./test/ui/run.sh` (runs in the Playwright Docker image) |
+| Browser | Real Chromium (Playwright) against the running stack. Covers the signed-out home page on a phone-sized screen (features, no sideways scrolling, links to register and sign in), registering through the form, sign-in refused until activation and the resend button, activating from the email, creating a note with autosave, sharing by @username as **Can view** (read-only editor updating live) with emails hidden, switching to **Can edit** with the open editor unlocking, live co-editing in two browsers with presence, changing email through the confirmation link, forgot to reset to sign-in, no admin UI for std users, and the admin panel (emails visible to admins, notes search, opening any note). Fails on any console, page or CSP error | `./test/ui/run.sh` (runs in the Playwright Docker image) |
 | Load | §8.1 (accounts activated through Mailpit) | `go run ./test/load` |
 | CI | Unit and e2e on every push and PR. Both workflows check out with plain `git` (`init --object-format=sha256`), because `actions/checkout` can't fetch a SHA-256 repository | `.github/workflows/ci.yml` |
 
@@ -874,6 +884,12 @@ production they are JSON lines on stdout, collected by CloudWatch Logs.
 | 2026-12-10 | The deploy role trusts the ID-based OIDC `sub` (`repo:owner@ID/repo@ID:environment:production`) | It's what this repository presents. The numeric IDs never change, so renaming the repo or account can't hand the role to a new repo with the old name |
 
 ## 13. Changelog
+
+* **2026-12-11.** A home page at `#/` for signed-out visitors presents
+  the app's features, with links to create an account or sign in. It
+  works on phones and in both themes. The sign-in card's heading is now
+  "Sign in" instead of "Welcome back", and its logo links to the home
+  page (§3). The UI test checks the page on a phone-sized screen.
 
 * **2026-12-11.** Email deliverability: the sending domain now has a
   DMARC record (`p=none`) and an SES custom MAIL FROM domain

@@ -13,7 +13,7 @@ const value = (form, name) => form.elements[name].value;
 
 export const AUTH_MODES = {
   login: {
-    heading: "Welcome back", sub: "Sign in with your username.",
+    heading: "Sign in", sub: "Use your username and password.",
     fields: ["username", "password"], submit: "Sign in", forgot: true,
     switchText: "New here?", switchLabel: "Create an account", switchTo: "register",
     send: (f) => api.account.login(value(f, "username"), value(f, "password")),

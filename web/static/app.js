@@ -7,6 +7,7 @@ import { PERM, can, state } from "/state.js";
 import { showAdmin } from "/views/admin.js";
 import { AUTH_MODES, showAuth } from "/views/auth.js";
 import { openNote } from "/views/editor.js";
+import { showLanding } from "/views/landing.js";
 import { openLatestNote, showShell } from "/views/shell.js";
 
 async function route() {
@@ -24,6 +25,7 @@ async function route() {
   if (!state.me) {
     closeOpenNote();
     state.shell = null;
+    if (path === "/") return showLanding(); // the home page: what the app does
     return showAuth(AUTH_MODES[mode] ? mode : "login");
   }
   if (AUTH_MODES[mode]) return (location.hash = "#/");

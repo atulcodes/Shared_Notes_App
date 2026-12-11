@@ -70,6 +70,29 @@ async function latestEmailText(to, subjectRe) {
 const ada = await newUser("ada");
 const bob = await newUser("bob");
 
+// ---- home page for signed-out visitors, on a phone ----
+{
+  const ctx = await browser.newContext({ viewport: { width: 390, height: 844 } });
+  const page = await ctx.newPage();
+  page.on("pageerror", (e) => problems.push(`landing: page error: ${e.message}`));
+  page.on("console", (m) => { if (m.type() === "error" && !/status of 401/.test(m.text())) problems.push(`landing: console: ${m.text()}`); });
+  await page.goto(`${BASE}/#/`);
+  await page.getByRole("heading", { level: 1, name: /Write together/ }).waitFor();
+  assert.equal(await page.locator(".lp-feature").count(), 8, "every feature is listed");
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth), 0, "no sideways scrolling on a phone");
+  assert.ok(await page.getByRole("button", { name: /^Theme: / }).isVisible(), "theme switch on a phone");
+  await page.getByRole("link", { name: "Create your free account" }).first().click();
+  await page.getByRole("heading", { name: "Create your account" }).waitFor();
+  await page.goto(`${BASE}/#/`);
+  await page.getByRole("link", { name: "I already have one" }).click();
+  await page.getByRole("heading", { name: "Sign in", exact: true }).waitFor();
+  assert.equal(await page.getByText("Welcome back").count(), 0, "no \"Welcome back\" for first-time visitors");
+  await page.locator(".auth-card a.brand").click(); // the logo goes back home
+  await page.locator(".lp-hero").waitFor();
+  await ctx.close();
+}
+console.log("✓ home page: features, phone layout, links to register and sign in; sign-in card says \"Sign in\"");
+
 // ---- register, then activate from the email ----
 await signUp(ada, "Ada Lovelace");
 await signIn(ada);

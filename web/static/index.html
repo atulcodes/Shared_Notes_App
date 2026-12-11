@@ -12,11 +12,124 @@
 <body>
   <div id="app" aria-live="polite"></div>
 
+  <template id="tpl-landing">
+    <div class="landing">
+      <header class="lp-nav">
+        <a class="brand" href="#/" aria-label="Shared Notes home"><span class="logo"></span>Shared Notes</a>
+        <nav class="lp-nav-actions" aria-label="Account">
+          <span data-ref="themeSlot"></span>
+          <a class="btn ghost small lp-signin" href="#/login">Sign in</a>
+          <a class="btn primary small" href="#/register">Get started</a>
+        </nav>
+      </header>
+
+      <main>
+        <section class="lp-hero">
+          <div class="lp-hero-copy">
+            <p class="lp-eyebrow">Real-time notes for small teams</p>
+            <h1>Write together.<br><span class="lp-accent">See every word arrive.</span></h1>
+            <p class="lp-lede">Shared Notes is a calm place to write, and a fast one to collaborate. Up to ten people can edit the same note at once, and every change appears for everyone as it's typed.</p>
+            <div class="lp-cta">
+              <a class="btn primary lp-btn" href="#/register">Create your free account</a>
+              <a class="btn lp-btn" href="#/login">I already have one</a>
+            </div>
+            <p class="lp-fineprint">No credit card. Just a username, an email to activate it, and a password.</p>
+          </div>
+
+          <div class="lp-demo" aria-hidden="true">
+            <div class="lp-demo-bar">
+              <span class="lp-dots"><i></i><i></i><i></i></span>
+              <span class="lp-demo-status"><span class="lp-dot"></span>Saved</span>
+              <span class="lp-demo-people"><span class="avatar c1">PR</span><span class="avatar c4">SK</span><span class="avatar c0">AM</span></span>
+            </div>
+            <div class="lp-demo-paper">
+              <p class="lp-demo-title">Goa trip plan</p>
+              <p class="lp-demo-meta">Shared with 2 people · Edited just now by <b>Priya</b></p>
+              <p class="lp-demo-line">✓ Flights booked for Friday</p>
+              <p class="lp-demo-line">Stay: two rooms near the beach<span class="lp-cursor c1"><b>Priya</b></span></p>
+              <p class="lp-demo-line">Day 2: <span class="lp-typing">sunset at Chapora Fort</span><span class="lp-cursor c4"><b>Sam</b></span></p>
+              <p class="lp-demo-line lp-demo-faint">Packing list…</p>
+            </div>
+          </div>
+        </section>
+
+        <section class="lp-section" aria-labelledby="lp-features-title">
+          <p class="lp-eyebrow">Everything you need, nothing you don't</p>
+          <h2 id="lp-features-title">Built for writing with other people</h2>
+          <ul class="lp-features">
+            <li class="lp-feature">
+              <span class="lp-icon"><svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.2"/><path d="M3.5 19c.6-3.2 2.8-5 5.5-5s4.9 1.8 5.5 5"/><circle cx="17" cy="9" r="2.6"/><path d="M16 14.2c2.4-.3 4.1 1.2 4.6 4.3"/></svg></span>
+              <h3>Live co-editing</h3>
+              <p>Up to ten people in one note, typing at the same time. Changes merge on their own: no conflicts, no "someone else is editing".</p>
+            </li>
+            <li class="lp-feature">
+              <span class="lp-icon"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg></span>
+              <h3>Always saved</h3>
+              <p>There's no save button. Every keystroke is stored as you type, and only real edits change a note's "last edited" time.</p>
+            </li>
+            <li class="lp-feature">
+              <span class="lp-icon"><svg viewBox="0 0 24 24"><path d="M4 12a8 8 0 0 1 13.7-5.6M20 12a8 8 0 0 1-13.7 5.6"/><path d="M18 3v4h-4M6 21v-4h4"/></svg></span>
+              <h3>Survives a bad connection</h3>
+              <p>Lose your signal mid-sentence and keep typing. Your changes are kept on your device and merged the moment you're back.</p>
+            </li>
+            <li class="lp-feature">
+              <span class="lp-icon"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.6"/><path d="M15.6 12v1.4a2.4 2.4 0 0 0 4.8 0V12a8.4 8.4 0 1 0-3.3 6.7"/></svg></span>
+              <h3>Share by @username</h3>
+              <p>Invite people by username as <b>Can view</b> or <b>Can edit</b>. Change it any time; it applies instantly, even to an open note.</p>
+            </li>
+            <li class="lp-feature">
+              <span class="lp-icon"><svg viewBox="0 0 24 24"><path d="M4 19.5V5a1.5 1.5 0 0 1 1.5-1.5H15l5 5v11a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 19.5Z"/><path d="M8 12h8M8 16h5"/></svg></span>
+              <h3>Know who changed what</h3>
+              <p>Every note shows when it was created and last edited, and on shared notes, by whom. You can see who's in the note right now, too.</p>
+            </li>
+            <li class="lp-feature">
+              <span class="lp-icon"><svg viewBox="0 0 24 24"><rect x="5" y="10.5" width="14" height="10" rx="2"/><path d="M8 10.5V8a4 4 0 0 1 8 0v2.5"/></svg></span>
+              <h3>Private by default</h3>
+              <p>Notes are yours until you share them. Collaborators see your name and username, never your email, and passwords are stored only as secure hashes.</p>
+            </li>
+            <li class="lp-feature">
+              <span class="lp-icon"><svg viewBox="0 0 24 24"><path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5Z"/></svg></span>
+              <h3>Easy on the eyes</h3>
+              <p>A warm, quiet design in light and dark, following your system or your choice. Resize the sidebar to fit the way you work.</p>
+            </li>
+            <li class="lp-feature">
+              <span class="lp-icon"><svg viewBox="0 0 24 24"><rect x="2.5" y="5" width="13" height="10" rx="1.5"/><path d="M6 19h6"/><rect x="17" y="8" width="5" height="11" rx="1.2"/></svg></span>
+              <h3>On every screen</h3>
+              <p>Works in any modern browser on your phone, tablet or laptop. Search your notes and jump straight back to the one you edited last.</p>
+            </li>
+          </ul>
+        </section>
+
+        <section class="lp-section" aria-labelledby="lp-steps-title">
+          <p class="lp-eyebrow">Up and running in a minute</p>
+          <h2 id="lp-steps-title">How it works</h2>
+          <ol class="lp-steps">
+            <li><span class="lp-step-n">1</span><h3>Create your account</h3><p>Pick a username, then confirm the link we email you.</p></li>
+            <li><span class="lp-step-n">2</span><h3>Start writing</h3><p>Your latest note opens the moment you sign in, ready to type.</p></li>
+            <li><span class="lp-step-n">3</span><h3>Bring people in</h3><p>Share by @username and edit together, live.</p></li>
+          </ol>
+        </section>
+
+        <section class="lp-final">
+          <h2>Your next note is better with company.</h2>
+          <p>Free to use. Set up in under a minute.</p>
+          <a class="btn primary lp-btn" href="#/register">Create your free account</a>
+        </section>
+      </main>
+
+      <footer class="lp-footer">
+        <span class="brand"><span class="logo"></span>Shared Notes</span>
+        <span class="muted">Write together, in real time.</span>
+        <a href="#/login">Sign in</a>
+      </footer>
+    </div>
+  </template>
+
   <template id="tpl-auth">
     <main class="auth">
       <div class="auth-card">
-        <div class="auth-top"><div class="brand"><span class="logo"></span>Notes</div><span data-ref="themeSlot"></span></div>
-        <h1 data-ref="heading">Welcome back</h1>
+        <div class="auth-top"><a class="brand" href="#/" title="About Shared Notes"><span class="logo"></span>Notes</a><span data-ref="themeSlot"></span></div>
+        <h1 data-ref="heading">Sign in</h1>
         <p class="muted" data-ref="sub">Sign in to your notes.</p>
         <form data-ref="form" novalidate>
           <label data-ref="usernameRow">Username
