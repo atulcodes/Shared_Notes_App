@@ -84,7 +84,7 @@ jobs:
           claims=$(printf '%s' "$token" | cut -d. -f2 | python3 -c 'import base64,sys; s=sys.stdin.read().strip(); print(base64.urlsafe_b64decode(s + "=" * (-len(s) % 4)).decode())')
           echo "::notice title=OIDC identity::sub=$(jq -r .sub <<<"$claims") aud=$(jq -r .aud <<<"$claims") iss=$(jq -r .iss <<<"$claims") role=$ROLE"
 
-      - uses: aws-actions/configure-aws-credentials@v4
+      - uses: aws-actions/configure-aws-credentials@v6
         with:
           role-to-assume: ${{ vars.AWS_ROLE_ARN }}
           aws-region: ${{ vars.AWS_REGION }}
