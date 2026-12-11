@@ -17,10 +17,12 @@ export function signedOut() {
   navigate("#/login");
 }
 
+// signOut is the user's choice: end the session and go to the home page.
 export async function signOut() {
   closeOpenNote();
   await api.account.logout().catch(() => {});
-  signedOut();
+  clear();
+  navigate("#/");
 }
 
 // handleAuthError signs out on 401 and reports whether it did.

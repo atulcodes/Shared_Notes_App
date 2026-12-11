@@ -242,7 +242,9 @@ label input[data-check=taken], label input[data-check=invalid] { border-color: v
   .title { font-size: 24px; }
 }
 
-/* landing page (signed out, "#/") */
+/* home page ("#/home", and "#/" when signed out). Items marked only-out
+   or only-in show for signed-out or signed-in visitors. */
+.landing:not(.signed-in) .only-in, .landing.signed-in .only-out { display: none !important; }
 .landing { min-height: 100%; display: flex; flex-direction: column; background: radial-gradient(70rem 36rem at 85% -10%, var(--accent-soft), transparent 70%), var(--bg); }
 .lp-nav {
   position: sticky; top: 0; z-index: 5; display: flex; align-items: center; justify-content: space-between; gap: 12px;

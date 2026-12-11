@@ -222,6 +222,25 @@ console.log("✓ New note; deleting a note opens the latest remaining one");
 }
 console.log("✓ opening a note (reload or sidebar) doesn't count as an edit");
 
+// ---- the home page while signed in: from the sidebar logo ----
+{
+  const page = ada.page;
+  await page.locator(".sidebar a.brand").click();
+  await page.waitForURL(`${BASE}/#/home`);
+  await page.locator(".landing.signed-in").waitFor();
+  const visible = (name, role = "link") => page.getByRole(role, { name, exact: true }).first().isVisible();
+  assert.equal(await visible("Sign in"), false, "no Sign in while signed in");
+  assert.equal(await visible("Get started"), false);
+  assert.equal(await visible("Create your free account"), false);
+  assert.ok(await visible("Sign out", "button"), "Sign out instead");
+  assert.match(await page.locator(".lp-eyebrow", { hasText: "Signed in as" }).textContent(), /Ada Lovelace/);
+  await page.getByRole("link", { name: "Open my notes" }).first().click();
+  await page.waitForURL(/#\/n\//); // back in the notes, on the latest one
+  await page.locator(".note-item", { hasText: "Engine plans" }).click(); // the note the next steps share
+  await page.locator(".status", { hasText: "Saved" }).waitFor();
+}
+console.log("✓ home page while signed in: from the logo, Sign out and Open my notes instead of sign-in links");
+
 // ---- resizable sidebar: drag, keyboard, double-click reset, remembered ----
 {
   const page = ada.page;
@@ -307,6 +326,8 @@ console.log("✓ change email: link to the new address, email changes when it's 
 
 // ---- forgot / reset password ----
 await bob.page.getByRole("button", { name: "Sign out" }).click();
+await bob.page.locator(".landing:not(.signed-in)").waitFor(); // signing out goes to the home page
+await bob.page.getByRole("link", { name: "Sign in", exact: true }).first().click();
 await bob.page.getByRole("link", { name: "Forgot password?" }).click();
 await bob.page.getByLabel("Email", { exact: true }).fill(bob.email);
 await bob.page.getByRole("button", { name: "Send reset link" }).click();
@@ -319,6 +340,7 @@ await bob.page.getByLabel("Password", { exact: true }).fill("brand-new-pass");
 await bob.page.getByRole("button", { name: "Set password and sign in" }).click();
 await bob.page.locator(".sidebar").waitFor();
 await bob.page.getByRole("button", { name: "Sign out" }).click();
+await bob.page.getByRole("link", { name: "I already have one" }).click();
 await bob.page.getByLabel("Username", { exact: true }).fill(bob.username.toUpperCase());
 await bob.page.getByLabel("Password", { exact: true }).fill("brand-new-pass");
 await bob.page.getByRole("button", { name: "Sign in" }).click();

@@ -15,25 +15,33 @@
   <template id="tpl-landing">
     <div class="landing">
       <header class="lp-nav">
-        <a class="brand" href="#/" aria-label="Shared Notes home"><span class="logo"></span>Shared Notes</a>
+        <a class="brand" href="#/home" aria-label="Shared Notes home"><span class="logo"></span>Shared Notes</a>
         <nav class="lp-nav-actions" aria-label="Account">
           <span data-ref="themeSlot"></span>
-          <a class="btn ghost small lp-signin" href="#/login">Sign in</a>
-          <a class="btn primary small" href="#/register">Get started</a>
+          <a class="btn ghost small lp-signin only-out" href="#/login">Sign in</a>
+          <a class="btn primary small only-out" href="#/register">Get started</a>
+          <button type="button" class="btn ghost small lp-signin only-in" data-action="sign-out">Sign out</button>
+          <a class="btn primary small only-in" href="#/">My notes</a>
         </nav>
       </header>
 
       <main>
         <section class="lp-hero">
           <div class="lp-hero-copy">
-            <p class="lp-eyebrow">Real-time notes for small teams</p>
+            <p class="lp-eyebrow only-out">Real-time notes for small teams</p>
+            <p class="lp-eyebrow only-in">Signed in as <span data-ref="meName"></span></p>
             <h1>Write together.<br><span class="lp-accent">See every word arrive.</span></h1>
             <p class="lp-lede">Shared Notes is a calm place to write, and a fast one to collaborate. Up to ten people can edit the same note at once, and every change appears for everyone as it's typed.</p>
-            <div class="lp-cta">
+            <div class="lp-cta only-out">
               <a class="btn primary lp-btn" href="#/register">Create your free account</a>
               <a class="btn lp-btn" href="#/login">I already have one</a>
             </div>
-            <p class="lp-fineprint">No credit card. Just a username, an email to activate it, and a password.</p>
+            <p class="lp-fineprint only-out">No credit card. Just a username, an email to activate it, and a password.</p>
+            <div class="lp-cta only-in">
+              <a class="btn primary lp-btn" href="#/">Open my notes</a>
+              <button type="button" class="btn lp-btn" data-action="sign-out">Sign out</button>
+            </div>
+            <p class="lp-fineprint only-in">Your most recently edited note opens first.</p>
           </div>
 
           <div class="lp-demo" aria-hidden="true">
@@ -112,15 +120,18 @@
 
         <section class="lp-final">
           <h2>Your next note is better with company.</h2>
-          <p>Free to use. Set up in under a minute.</p>
-          <a class="btn primary lp-btn" href="#/register">Create your free account</a>
+          <p class="only-out">Free to use. Set up in under a minute.</p>
+          <a class="btn primary lp-btn only-out" href="#/register">Create your free account</a>
+          <p class="only-in">Open a note and share it by @username to start editing together.</p>
+          <a class="btn primary lp-btn only-in" href="#/">Open my notes</a>
         </section>
       </main>
 
       <footer class="lp-footer">
         <span class="brand"><span class="logo"></span>Shared Notes</span>
         <span class="muted">Write together, in real time.</span>
-        <a href="#/login">Sign in</a>
+        <a class="only-out" href="#/login">Sign in</a>
+        <a class="only-in" href="#/">My notes</a>
       </footer>
     </div>
   </template>
@@ -161,7 +172,7 @@
     <div class="shell">
       <aside class="sidebar">
         <div class="sidebar-head">
-          <div class="brand"><span class="logo"></span>Notes</div>
+          <a class="brand" href="#/home" title="Shared Notes home page"><span class="logo"></span>Notes</a>
           <button class="btn icon" data-ref="newNote" title="New note" aria-label="New note">+</button>
         </div>
         <input class="search" data-ref="search" type="search" placeholder="Search" aria-label="Search notes">

@@ -7,7 +7,7 @@
 | | |
 |---|---|
 | Status | v1 implemented |
-| Last updated | 2026-12-11 (home page for signed-out visitors) |
+| Last updated | 2026-12-11 (home page from the logo; sign-out goes home) |
 | Repo | https://github.com/atulcodes/Shared_Notes_App |
 
 ---
@@ -102,7 +102,7 @@ flowchart LR
   (nil discards), injected by `main.go`.
 * **Front end modules** (`web/static`):
   * `app.js`: the entry point and router
-  * **Home page (`#/`, signed out):** `views/landing.js` shows
+  * **Home page (`#/home`, and `#/` when signed out):** `views/landing.js` shows
     `tpl-landing`, a static page that presents the app: a hero with an
     HTML/CSS mock-up of a shared note (live cursors, presence, "Saved"),
     eight feature cards, three "how it works" steps and a closing call to
@@ -112,6 +112,12 @@ flowchart LR
     animation stops under `prefers-reduced-motion`. Every other signed-out
     route still opens the sign-in screen, whose heading is "Sign in" (no
     "Welcome back" for first-time visitors) and whose logo links home.
+    Signed in, the sidebar logo opens `#/home` (`#/` opens the notes). The
+    page then shows "Signed in as …", **Open my notes** and **Sign out**
+    instead of the sign-in and sign-up links: items carry `only-in` or
+    `only-out`, and the page's `signed-in` class picks which show.
+    Choosing **Sign out** goes to the home page; an expired session (a
+    401) still goes to the sign-in screen.
   * **Landing (`#/`, signed in):** there is no empty "select a note" screen. Signing
     in, or any visit to `#/` (Back from admin, after deleting a note),
     opens the most recently edited note in the user's list, their own or
@@ -884,6 +890,11 @@ production they are JSON lines on stdout, collected by CloudWatch Logs.
 | 2026-12-10 | The deploy role trusts the ID-based OIDC `sub` (`repo:owner@ID/repo@ID:environment:production`) | It's what this repository presents. The numeric IDs never change, so renaming the repo or account can't hand the role to a new repo with the old name |
 
 ## 13. Changelog
+
+* **2026-12-11.** Signing out goes to the home page. The home page is
+  also at `#/home`, opened from the sidebar logo while signed in, where it
+  shows "Open my notes" and "Sign out" instead of the sign-in and sign-up
+  links (§3).
 
 * **2026-12-11.** A home page at `#/` for signed-out visitors presents
   the app's features, with links to create an account or sign in. It

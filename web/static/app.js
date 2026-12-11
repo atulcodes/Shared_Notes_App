@@ -22,10 +22,16 @@ async function route() {
     return showAuth(mode, new URLSearchParams(query).get("token") || "");
   }
   if (!state.me) state.me = await api.account.me().catch(() => null);
+  // The home page: always at #/home (the sidebar logo), and at #/ when
+  // signed out. Signed in, #/ opens the notes instead.
+  if (path === "/home" || (!state.me && path === "/")) {
+    closeOpenNote();
+    state.shell = null; // "My notes" rebuilds the notes layout
+    return showLanding();
+  }
   if (!state.me) {
     closeOpenNote();
     state.shell = null;
-    if (path === "/") return showLanding(); // the home page: what the app does
     return showAuth(AUTH_MODES[mode] ? mode : "login");
   }
   if (AUTH_MODES[mode]) return (location.hash = "#/");
